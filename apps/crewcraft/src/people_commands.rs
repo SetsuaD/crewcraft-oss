@@ -8,12 +8,14 @@ use crewcraft_desktop_ui::shown_time;
 use crewcraft_proto::administration::{AdminAct, Farewell, Listed, Standing};
 use crewcraft_proto::keeping::{Keep, Kept};
 use crewcraft_proto::members::{MemberChange, MemberRole};
+use crewcraft_proto::rules::RuleAct;
 use crewcraft_ui_model::administration::{Administered, Invited};
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::look_commands::look_said;
 use crate::room_commands::printable;
+use crate::rule_commands::rules_said;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::SignedInSession;
 
@@ -50,6 +52,17 @@ pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
             13 => "The files of the look on the server do not check out. Its log says what is wrong with them.",
             20 => "One of these groups of people does not exist. The operator makes them on the server.",
             25 => "The server has as many themes as it takes. Remove one first.",
+            _ => "The server could not do it. Its health check says what is wrong.",
+        };
+    }
+    if let AdminAct::Rules(_) = act {
+        return match code {
+            3 => "That is not allowed. You must be an administrator.",
+            4 => "A rule names up to 20 groups, and a person by their address.",
+            20 if matches!(act, AdminAct::Rules(RuleAct::Set { .. })) => {
+                "One of these groups of people does not exist. The operator makes them on the server."
+            }
+            20 => "There is nobody with this address.",
             _ => "The server could not do it. Its health check says what is wrong.",
         };
     }
@@ -237,6 +250,7 @@ fn said(act: &AdminAct, done: Administered) -> String {
         (_, Administered::Rooms { rooms, .. }) => rooms.iter().map(|room| printable(&room_line(room))).collect::<Vec<_>>().join("\n"),
         (_, Administered::Kept(kept)) => kept_line(None, &kept),
         (_, Administered::Look(now)) => look_said(&now),
+        (act, Administered::Rules(now)) => rules_said(act, &now),
         (_, Administered::People { people, .. }) => people.iter().map(line).collect::<Vec<_>>().join("\n"),
         (AdminAct::Add { .. }, Administered::Done(0)) => "They were added already.".into(),
         (AdminAct::Add { .. }, Administered::Done(_)) => "Added. Others can write to them now; an invitation lets them in.".into(),

@@ -111,6 +111,8 @@ pub struct DurableServer {
     pub(crate) service_reads: crate::service_reads::ServiceReads,
     /// How long messages are kept, and what is held (task T577).
     pub(crate) keeping: crate::keeping::Keeping,
+    /// What the organization does not let everybody do (task T656).
+    pub(crate) rules: crate::rules::Rules,
     /// How the sound of calls was, day by day (task T580).
     pub(crate) call_reports: crate::call_reports::CallReports,
     /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
@@ -323,6 +325,7 @@ impl DurableServer {
         let mut libraries = crate::library::Libraries::default();
         let mut service_reads = crate::service_reads::ServiceReads::default();
         let mut keeping = crate::keeping::Keeping::default();
+        let mut rules = crate::rules::Rules::default();
         let mut call_reports = crate::call_reports::CallReports::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
@@ -485,6 +488,10 @@ impl DurableServer {
                 continue;
             }
             keeping.apply(&op);
+            if let Op::Rule { doing, who } = &op {
+                rules.set(*doing, who.clone());
+                continue;
+            }
             if let Op::CallReport { day, report } = &op {
                 call_reports.add(*day, report);
                 continue;
@@ -641,6 +648,7 @@ impl DurableServer {
             libraries,
             service_reads,
             keeping,
+            rules,
             call_reports,
             moderated: Vec::new(),
             looked: Vec::new(),
@@ -1460,6 +1468,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         | Op::SentLater { .. }
         | Op::Poll { .. }
         | Op::Keep { .. }
+        | Op::Rule { .. }
         | Op::Hold { .. }
         | Op::Old { .. }
         | Op::CallReport { .. } => Ok(0),

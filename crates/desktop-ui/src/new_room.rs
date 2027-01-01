@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_PEOPLE};
+use crewcraft_proto::rules::Doing;
 use crewcraft_proto::teams::ChannelKind;
 use crewcraft_ui_model::Command;
 use egui::{Button, ComboBox, Id, Key, Response, RichText, ScrollArea, Ui, UiBuilder, vec2};
@@ -243,7 +244,7 @@ impl NewRoom {
 impl Window {
     /// The button that opens the form, `height` high, when the server lets people make rooms.
     pub(crate) fn new_room_button(&mut self, ui: &mut Ui, height: f32) {
-        if !self.new_room.offered {
+        if !self.new_room.offered || !self.may(Doing::CreateRooms) {
             return;
         }
         self.form_button(ui, height, "New room", Making::Room);

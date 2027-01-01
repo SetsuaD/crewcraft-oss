@@ -1222,6 +1222,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Presence(presence) => vec![Update::Presence(presence)],
         Event::AdministrationOffered(offered) => vec![Update::AdministrationOffered(offered)],
         Event::LookOffered(offered) => vec![Update::LookOffered(offered)],
+        Event::RulesOffered(offered) => vec![Update::RulesOffered(offered)],
+        Event::Barred(barred) => vec![Update::Barred(barred)],
         Event::ThemeRead(file) => vec![Update::ThemeRead(file)],
         Event::LogoRead(file) => vec![Update::LogoRead(file)],
         Event::Administered { act, answer } => vec![Update::Administered { act, answer }],

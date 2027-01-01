@@ -11,6 +11,7 @@ use crewcraft_proto::teams::{ChannelKind, Team, TeamAsk};
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::room_commands::printable;
+use crate::rule_commands::{E_NOT_BY_RULE, NOT_BY_RULE};
 use crate::signed_in::SignedInSession;
 
 /// What the command list says of these.
@@ -181,6 +182,7 @@ fn why(error: &LabError) -> String {
             "There are as many of them as there can be, or you made as many today as one person can.".into()
         }
         LabError::Chat(ChatError::Rejected(E_CONFLICT)) => "The team is archived. Restore it first.".into(),
+        LabError::Chat(ChatError::Rejected(E_NOT_BY_RULE)) => NOT_BY_RULE.into(),
         LabError::Chat(ChatError::Rejected(E_NAME_TAKEN)) => "The team has a channel with that name.".into(),
         other => format!("That failed ({other:?})."),
     }

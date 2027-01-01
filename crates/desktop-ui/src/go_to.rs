@@ -5,6 +5,7 @@
 use egui::{Align2, Button, Context, Event, Grid, Id, InputState, Key, KeyboardShortcut, Modifiers, RichText, ScrollArea, Ui, vec2};
 
 use crewcraft_client_core::room_view::RoomSetting;
+use crewcraft_client_core::rules::Doing;
 use crewcraft_proto::activity::ActivityFilter;
 use crewcraft_ui_model::Command;
 
@@ -85,6 +86,7 @@ enum Do {
     Administration,
     ServerRooms,
     ServerLook,
+    ServerRules,
     LookInto,
     Waiting,
     Poll,
@@ -234,6 +236,7 @@ impl Do {
             Self::Administration => "Look after the people of this server",
             Self::ServerRooms => "Look after the rooms of this server",
             Self::ServerLook => "Set the look of the app for everybody",
+            Self::ServerRules => "Say what people may do on this server",
             Self::LookInto => "Look into any room as a moderator",
             Self::SignOut => "Sign out",
         }
@@ -339,10 +342,11 @@ impl Window {
         if self.direct.offered() {
             can.push(Do::Direct);
         }
-        if self.new_room.offered {
+        let makes = self.may(Doing::CreateRooms);
+        if self.new_room.offered && makes {
             can.push(Do::NewRoom);
         }
-        can.extend(self.teams.offered.then_some(Do::NewTeam));
+        can.extend((self.teams.offered && makes).then_some(Do::NewTeam));
         can.extend(self.room_shown().and_then(|room| self.teams.of(room)).filter(|team| self.takes_channels(team)).map(|_| Do::NewChannel));
         can.extend([Do::PreviousRoom, Do::NextRoom, Do::NextUnread]);
         can.extend(Show::ALL.into_iter().filter(|show| *show != self.show_rooms).map(Do::List));
@@ -355,11 +359,12 @@ impl Window {
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
             let writes = self.has_message_box(room);
+            let sends = writes && self.editing.is_none() && self.may(Doing::SendFiles);
             can.push(Do::NextPart);
-            if writes && self.editing.is_none() && !self.phone_files.offered {
+            if sends && !self.phone_files.offered {
                 can.push(Do::Attach);
             }
-            if writes && self.editing.is_none() && self.voice.can_record() {
+            if sends && self.voice.can_record() {
                 can.push(Do::Record);
             }
             if writes {
@@ -391,7 +396,7 @@ impl Window {
                 Some(open) if self.in_call.as_ref().is_some_and(|(of, call)| of == room && *call == open.call) => can.push(Do::LeaveCall),
                 Some(open) if self.held.has(open.call) => {}
                 Some(open) => can.push(if self.elsewhere(open) { Do::MoveCall } else { Do::JoinCall }),
-                None if self.nobody_answers(room) => {}
+                None if !self.may_call(room) => {}
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
             }
         }
@@ -430,6 +435,7 @@ impl Window {
             can.extend([Do::Administration, Do::ServerRooms]);
         }
         can.extend(self.sets_look().then_some(Do::ServerLook));
+        can.extend(self.sets_rules().then_some(Do::ServerRules));
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
         let writes = self.rooms.selected().is_some_and(|room| self.takes_posts(room));
@@ -708,6 +714,10 @@ impl Window {
             Do::ServerLook => {
                 let opener = self.go_to.before.take();
                 self.open_server_look(opener);
+            }
+            Do::ServerRules => {
+                let opener = self.go_to.before.take();
+                self.open_server_rules(opener);
             }
             Do::LookInto => {
                 let opener = self.go_to.before.take();

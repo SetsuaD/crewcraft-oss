@@ -1,4 +1,4 @@
-//! What an administrator learns about the server's people and rooms (tasks T572 to T574, T639 and T654), as the worker tells it to the window.
+//! What an administrator learns about the server's people and rooms (tasks T572 to T574, T639, T654 and T656), as the worker tells it to the window.
 //!
 //! Owns: `Administered`, `Invited` and `NotInvited`. Called by: `desktop-ui`'s dialog and the app's worker and command line.
 
@@ -6,6 +6,7 @@ use crewcraft_client_core::administration::{Farewell, Listed, ListedRoom};
 use crewcraft_client_core::devices::OwnDevice;
 use crewcraft_client_core::keeping::Kept;
 use crewcraft_client_core::members::MemberRole;
+use crewcraft_client_core::rules::RulesNow;
 use crewcraft_client_core::server_look::LookNow;
 
 /// The answer to an `AdminAct`.
@@ -35,6 +36,8 @@ pub enum Administered {
     Kept(Kept),
     /// How the apps of everybody look (task T654).
     Look(LookNow),
+    /// What people may do (task T656).
+    Rules(RulesNow),
     /// How much changed; 0 when it was so already.
     Done(u64),
 }

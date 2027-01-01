@@ -136,6 +136,8 @@
 //!   link leads; see `guest` for the answer. A response starts with 131 too; the two go opposite ways and never meet.
 //! - tag 136 `ServerLook` (task T653), announced by `more::SERVER_LOOK`: the organization's name, theme and colors. See
 //!   `server_look` for its field and the frame (205). A response starts with 136 too; the two go opposite ways and never meet.
+//! - tag 137 `MayDo` (task T656), announced by `more::RULES`: no fields. What the person may not do here; see `rules`. A response
+//!   starts with 137 too; the two go opposite ways and never meet.
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -535,6 +537,7 @@ pub const TABS: u8 = 134;
 pub const VENUES: u8 = 135;
 /// `ServerLook` (task T653).
 pub const SERVER_LOOK: u8 = 136;
+pub const MAY_DO: u8 = 137;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -1006,6 +1009,8 @@ pub enum Request {
     LinkPreviews(Vec<String>),
     /// How the organization wants the app to look, unless it is the look with this hash (task T653; `server_look`).
     ServerLook(crate::server_look::LookHash),
+    /// What the organization does not let this person do (task T656; `rules`).
+    MayDo,
     /// How the sound of a call was for this person (task T580; `call_report`).
     CallReport {
         call: u64,
@@ -1534,6 +1539,10 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             out.extend_from_slice(have);
         }
+        Request::MayDo => {
+            out.push(MAY_DO);
+            out.extend_from_slice(&id.to_be_bytes());
+        }
         Request::DeviceCode(code) => {
             out.push(DEVICE_CODE);
             out.extend_from_slice(&id.to_be_bytes());
@@ -2012,7 +2021,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=SERVER_LOOK).contains(&tag)
+        && !(CREATE_TEAM..=MAY_DO).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2435,6 +2444,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         CALL_REPORT => Request::CallReport { call: read_u64(bytes, &mut pos)?, report: crate::call_report::read_report(bytes, &mut pos)? },
         APP_PACKAGE => Request::AppPackage(crate::app_update::read_part(bytes, &mut pos)?),
         SERVER_LOOK => Request::ServerLook(read_array(bytes, &mut pos)?),
+        MAY_DO => Request::MayDo,
         DEVICE_CODE => Request::DeviceCode(crate::devices::read_code(bytes, &mut pos)?),
         GUEST_LINK_PLACE => Request::GuestLinkPlace { meeting: read_u64(bytes, &mut pos)? },
         MEETING_ROLES => {
@@ -3162,7 +3172,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 137, 255] {
+        for tag in [0, 7, 13, 63, 138, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

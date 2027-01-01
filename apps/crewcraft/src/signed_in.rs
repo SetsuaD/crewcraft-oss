@@ -49,6 +49,7 @@ use crewcraft_proto::request::{
     FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_CHUNK, Request, SavedMessage, SearchHit,
     WindowFrom,
 };
+use crewcraft_proto::rules::Barred;
 use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::server_look::{LookHash, ServerLook};
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
@@ -1100,6 +1101,15 @@ impl SignedInSession {
     /// Whether the server says how the organization wants the app to look (T653).
     pub fn server_look_offered(&self) -> bool {
         self.chat.server_look_offered()
+    }
+
+    pub fn rules_offered(&self) -> bool {
+        self.chat.rules_offered()
+    }
+
+    /// What the organization does not let this person do (T656).
+    pub fn may_do(&mut self) -> Result<Barred, LabError> {
+        self.chat.may_do(Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// That look with its hash; `None` when it is the one with the hash `have` (T653).

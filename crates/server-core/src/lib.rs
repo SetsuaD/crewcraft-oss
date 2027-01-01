@@ -82,6 +82,7 @@ pub mod room_list;
 pub mod room_name;
 pub mod room_search;
 pub mod room_service;
+pub mod rules;
 pub mod seal;
 pub mod search;
 pub mod sections;

@@ -44,6 +44,7 @@ use crewcraft_proto::request::{
     FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
     Response, SavedMessage, SavedPage, SearchHit, WindowFrom,
 };
+use crewcraft_proto::rules::Barred;
 use crewcraft_proto::sections::Section;
 use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::server_look::{LookHash, ServerLook};
@@ -1580,7 +1581,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     pub fn administer(&mut self, endpoint: &ServerEndpoint, act: AdminAct, deadline: Instant) -> Result<Administered, ChatError> {
         let about_keeping = matches!(act, AdminAct::Kept { .. } | AdminAct::KeepFor { .. });
         let about_look = matches!(act, AdminAct::Look(_));
-        if !self.administers() || about_keeping && !self.says_how_long() || about_look && !self.server_look_offered() {
+        let about_rules = matches!(act, AdminAct::Rules(_));
+        if !self.administers()
+            || about_keeping && !self.says_how_long()
+            || about_look && !self.server_look_offered()
+            || about_rules && !self.rules_offered()
+        {
             return Err(ChatError::Unsupported);
         }
         let changes = matches!(act, AdminAct::Add { .. } | AdminAct::RemoveDevice { .. } | AdminAct::StartOver { .. } | AdminAct::RoomMember { .. });
@@ -1601,6 +1607,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                             AdminAnswer::RoomPeople { people, more } => Ok(Administered::RoomPeople { people, more }),
                             AdminAnswer::Kept(kept) => Ok(Administered::Kept(kept)),
                             AdminAnswer::Look(now) => Ok(Administered::Look(now)),
+                            AdminAnswer::Rules(now) => Ok(Administered::Rules(now)),
                             AdminAnswer::Invitation(invitation) => invited(endpoint, &invitation).map(Administered::Invited),
                         };
                     }
@@ -1826,6 +1833,22 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     return Ok((found, more));
                 }
             }
+        }
+    }
+
+    /// Whether the server can have rules about what people may do (`more::RULES`, task T656).
+    pub fn rules_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::RULES != 0
+    }
+
+    /// What this person may not do there; nothing at a server without such rules (task T656).
+    pub fn may_do(&mut self, deadline: Instant) -> Result<Barred, ChatError> {
+        if !self.rules_offered() {
+            return Ok(Barred::default());
+        }
+        match self.exchange(Request::MayDo, 0, 0, deadline)? {
+            (_, Response::Ok { cursor }) => Ok(Barred(cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
         }
     }
 

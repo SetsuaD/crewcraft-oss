@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use crewcraft_client_core::library::{Change, Entry, Page, TOP, Version, Where};
 use crewcraft_client_core::library_shares::Ask as LinkAsk;
+use crewcraft_client_core::rules::Doing;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::{Ask, News, NotPut, Put};
 use egui::{Button, Key, RichText, Role, ScrollArea, Ui, WidgetInfo};
@@ -163,6 +164,8 @@ struct Look {
     tabs: bool,
     /// Whether files come from a phone's own pickers.
     picks: bool,
+    /// Whether the person may send files at all (T656).
+    sends: bool,
     from: FilesFrom,
     /// Whether the folder can be opened in a file manager.
     outside: bool,
@@ -532,6 +535,7 @@ impl Window {
             changes: self.takes_posts(room),
             tabs: self.tabs.may_change(room),
             picks: self.phone_files.offered,
+            sends: self.may(Doing::SendFiles),
             from: self.files_from(),
             outside: !self.phone_files.offered && !self.archived.contains(room),
             email: self.email.clone(),
@@ -803,13 +807,15 @@ fn folder_ui(ui: &mut Ui, pane: &mut LibraryPane, look: &Look, did: &mut Vec<Did
                         if make.clicked() {
                             did.push(Did::Form(Form::NewFolder(String::new()), None));
                         }
-                        if look.picks && ui.button("Add photo").clicked() {
+                        if look.sends && look.picks && ui.button("Add photo").clicked() {
                             did.push(Did::Pick(Put::New { folder }, true));
                         }
-                        let add = ui.button("Add file");
-                        focus_if(&mut pane.focus_to, Focus::AddFile, &add);
-                        if add.clicked() {
-                            did.push(look.file(Put::New { folder }));
+                        if look.sends {
+                            let add = ui.button("Add file");
+                            focus_if(&mut pane.focus_to, Focus::AddFile, &add);
+                            if add.clicked() {
+                                did.push(look.file(Put::New { folder }));
+                            }
                         }
                     }
                     if at != Where::Bin && ui.button("Bin").clicked() {
@@ -1061,7 +1067,7 @@ fn options_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, d
                     if look.tabs && ui.button("Make a tab").clicked() {
                         did.push(Did::Tab(number, entry.name.clone()));
                     }
-                    if ui.button("New version").clicked() {
+                    if look.sends && ui.button("New version").clicked() {
                         let put = Put::Version { entry: number, seen: document.version };
                         did.push(look.file(put));
                     }

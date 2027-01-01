@@ -104,6 +104,8 @@ pub enum List<'a> {
     CallQuality { days: &'a str, now_ms: u64 },
     /// How long messages are kept, what is held, and how many are older at `now_ms` (`keeping_admin`, task T577).
     Kept { now_ms: u64 },
+    /// What people may do, all of them or one (`rules_admin`, task T656).
+    Rules { person: Option<&'a str> },
 }
 
 /// What the numbers of `List::Usage` are. It starts with what sorts before every day.
@@ -130,6 +132,12 @@ pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, li
         List::Directory => {
             let line = |entry: &Entry| Field::ALL.iter().fold(entry.address.clone(), |line, field| format!("{line}\t{}", entry.details.get(*field)));
             rooms.directory(&Accounts { store: accounts, authorizer: true }).iter().map(line).collect()
+        }
+        List::Rules { person } => {
+            if let Some(person) = person.filter(|person| !accounts.knows(person) && !accounts.expects(person)) {
+                return Err(format!("nobody here has the address {person}"));
+            }
+            crate::rules_admin::lines(rooms, person)
         }
         List::Kept { now_ms } => crate::keeping_admin::lines(rooms, now_ms),
         List::Groups => rooms.server().groups().iter().map(|(name, people)| format!("{name}\t{}", people.len())).collect(),

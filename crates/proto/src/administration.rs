@@ -1,4 +1,4 @@
-//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574, T639 and T654), announced by `more::ADMINISTRATION` to the
+//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574, T639, T654 and T656), announced by `more::ADMINISTRATION` to the
 //! administrators of the server and to nobody else.
 //!
 //! Owns: `AdminAct`, `Listed`, `Standing`, `Invitation`, `AdminAnswer` and their codec. Used by: `request` (the request), the
@@ -17,6 +17,7 @@
 //!   12 keep them for another time (likewise): `str room (empty: the whole server) | u32 period | u8 do`, the period as
 //!   `keeping` has it, 0 to only say what would be so
 //!   13 how the apps look (task T654, only with `more::SERVER_LOOK`): what to do, as `server_look` has it
+//!   14 what people may do (task T656, only with `more::RULES`): what to do, as `rules` has it
 //! - answered `Ok { cursor }`: for 3, 5, 6 and 10 how much changed. For 2 a devices frame follows (`devices`, tag 157). For the
 //!   others the administration frame follows: `u8 197 | u32 id | u8 what`, then
 //!   1 people, by address: `u8 more | u16 n | n x (str address | u8 standing | u16 devices | u8 roles)`, standing 1 to 3 as
@@ -26,6 +27,7 @@
 //!   room`, as `Farewell` has them
 //!   11 how long messages are kept: `u32 the server's period | u32 the room's | u32 messages older than that`, as `Kept` has them
 //!   13 how the apps look: as `server_look` has it
+//!   14 what people may do: as `rules` has it
 //!   8 rooms, by short name: `u8 more | u16 n | n x (str short name | str name | u32 people | u8 archived | str owner)`, the
 //!   owner empty when nobody who can sign in owns it
 //!   9 who is in it, by address: `u8 more | u16 n | n x (str address | u8 role)`
@@ -35,6 +37,7 @@ use crate::members::{MAX_LISTED_MEMBERS, MemberChange, MemberRole};
 use crate::message::{CodecError, MAX_NAME};
 use crate::new_room::MAX_ROOM_NAME;
 use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
+use crate::rules::{RuleAct, RulesNow, read_rule_act, read_rules_now, write_rule_act, write_rules_now};
 use crate::server_look::{LookAct, LookNow, read_look_act, read_look_now, write_look_act, write_look_now};
 
 /// The first byte of an administration frame.
@@ -83,6 +86,8 @@ pub enum AdminAct {
     KeepFor { room: String, keep: Keep, now: bool },
     /// How the apps of everybody look (task T654): how it is, or what to change. The answer says how it is then.
     Look(LookAct),
+    /// What people may do (task T656): how it is, or the rule to change. The answer says how it is then.
+    Rules(RuleAct),
 }
 
 /// How far somebody is.
@@ -161,6 +166,7 @@ pub enum AdminAnswer {
     RoomPeople { people: Vec<(String, MemberRole)>, more: bool },
     Kept(Kept),
     Look(LookNow),
+    Rules(RulesNow),
 }
 
 pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecError> {
@@ -168,6 +174,10 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecEr
         AdminAct::Look(look) => {
             out.push(13);
             return write_look_act(out, look);
+        }
+        AdminAct::Rules(act) => {
+            out.push(14);
+            return write_rule_act(out, act);
         }
         AdminAct::People { contains, after } => {
             out.push(1);
@@ -255,6 +265,7 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<AdminAct, CodecE
             return Ok(AdminAct::KeepFor { room, keep: read_keep(bytes, pos)?, now: read_bool(bytes, pos)? });
         }
         13 => return read_look_act(bytes, pos).map(AdminAct::Look),
+        14 => return read_rule_act(bytes, pos).map(AdminAct::Rules),
         _ => return Err(CodecError::BadKind(what)),
     }
     let person = read_string(bytes, pos, 1, MAX_AUTHOR)?;
@@ -342,18 +353,27 @@ pub fn encode_administration(id: u32, answer: &AdminAnswer) -> Result<Vec<u8>, C
             out.push(13);
             write_look_now(&mut out, now)?;
         }
+        AdminAnswer::Rules(now) => {
+            out.push(14);
+            write_rules_now(&mut out, now)?;
+        }
     }
     Ok(out)
 }
 
-fn write_count(out: &mut Vec<u8>, count: usize, most: usize) -> Result<(), CodecError> {
+pub(crate) fn write_count(out: &mut Vec<u8>, count: usize, most: usize) -> Result<(), CodecError> {
     let count = Some(count).filter(|count| *count <= most).and_then(|count| u16::try_from(count).ok());
     out.extend_from_slice(&count.ok_or(CodecError::FieldLength)?.to_be_bytes());
     Ok(())
 }
 
 /// As many as the frame says follow, at most `most`, each read with `one`.
-fn read_named<T>(bytes: &[u8], pos: &mut usize, most: usize, one: impl Fn(&mut usize) -> Result<T, CodecError>) -> Result<Vec<T>, CodecError> {
+pub(crate) fn read_named<T>(
+    bytes: &[u8],
+    pos: &mut usize,
+    most: usize,
+    one: impl Fn(&mut usize) -> Result<T, CodecError>,
+) -> Result<Vec<T>, CodecError> {
     let count = usize::from(u16::from_be_bytes(read_array::<2>(bytes, pos)?));
     if count > most {
         return Err(CodecError::FieldLength);
@@ -432,6 +452,7 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
             AdminAnswer::Kept(Kept { server, room: read_keep(bytes, &mut pos)?, older: read_u32(bytes, &mut pos)? })
         }
         [13] => AdminAnswer::Look(read_look_now(bytes, &mut pos)?),
+        [14] => AdminAnswer::Rules(read_rules_now(bytes, &mut pos)?),
         [other] => return Err(CodecError::BadKind(other)),
     };
     if pos == bytes.len() { Ok((id, answer)) } else { Err(CodecError::TrailingBytes) }
@@ -442,6 +463,7 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
 mod tests {
     use super::*;
     use crate::request::{Request, decode_request, encode_request};
+    use crate::rules::{Doing, Who};
     use crate::server_look::{Colors, ListedTheme, LookSettings, MAX_THEMES};
 
     fn settings() -> LookSettings {
@@ -474,6 +496,10 @@ mod tests {
             AdminAct::Look(LookAct::Remove { theme: "example-org".into() }),
             AdminAct::Look(LookAct::Logo(Some(vec![7; 300]))),
             AdminAct::Look(LookAct::Logo(None)),
+            AdminAct::Rules(RuleAct::Read { person: None }),
+            AdminAct::Rules(RuleAct::Read { person: Some(person()) }),
+            AdminAct::Rules(RuleAct::Set { doing: Doing::CreateRooms, who: Who::Only(vec!["kitchen".into(), "night-shift".into()]) }),
+            AdminAct::Rules(RuleAct::Set { doing: Doing::SendFiles, who: Who::Everybody }),
         ];
         for act in acts {
             let bytes = encode_request(5, &Request::Administer(act.clone())).unwrap();
@@ -482,7 +508,7 @@ mod tests {
                 assert!(decode_request(&bytes[..cut]).is_err(), "{cut}");
             }
         }
-        for what in [0, 14] {
+        for what in [0, 15] {
             let mut bytes = encode_request(5, &Request::Administer(AdminAct::Add { person: person() })).unwrap();
             bytes[5] = what;
             assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(what)));
@@ -527,7 +553,13 @@ mod tests {
         let too_many = AdminAnswer::Look(LookNow { themes: vec![theme.clone(); MAX_THEMES + 1], ..LookNow::default() });
         assert_eq!(encode_administration(1, &too_many), Err(CodecError::FieldLength));
         let members = vec![("ana@example.org".to_owned(), MemberRole::Owner), ("bo@example.org".to_owned(), MemberRole::Guest)];
+        let rules = RulesNow {
+            rules: vec![(Doing::StartCalls, Who::Except(vec!["kitchen".into()])), (Doing::SendFiles, Who::Only(Vec::new()))],
+            groups: vec!["kitchen".into(), "night-shift".into()],
+            theirs: vec!["kitchen".into()],
+        };
         let answers = [
+            AdminAnswer::Rules(rules),
             AdminAnswer::People { people: people.clone(), more: true },
             AdminAnswer::Invitation(invitation),
             AdminAnswer::Farewell(farewell),

@@ -166,6 +166,8 @@ pub const CALL_HOLD: u64 = 18_014_398_509_481_984;
 pub const CALL_GROUPS: u64 = 36_028_797_018_963_968;
 /// The organization's name, theme and colors, as its server has them: `server_look` (task T653).
 pub const SERVER_LOOK: u64 = 72_057_594_037_927_936;
+/// What the organization lets its people do: `rules` (task T656).
+pub const RULES: u64 = 144_115_188_075_855_872;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -223,4 +225,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | VENUES
     | CALL_HOLD
     | CALL_GROUPS
-    | SERVER_LOOK;
+    | SERVER_LOOK
+    | RULES;

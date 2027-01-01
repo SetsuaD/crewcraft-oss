@@ -24,7 +24,7 @@
 //! - `[VERSION, "remove-member", room, owner, member]` is answered `["ok", "changed"]` or `["ok", "already so"]`, and `[VERSION,
 //!   "list", which, of, after]` `["list", lines, "more" or "all"]`, the lines of a `room_admin::List` after the one that starts
 //!   with `after`, at most `DEVICE_LINES_BYTES` of them: `which` is `people`, `rooms`, `rooms-direct`, `room-members`,
-//!   `groups`, `group`, `directory`, `usage` or `kept`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
+//!   `groups`, `group`, `directory`, `usage`, `kept` or `rules`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
 //! - `[VERSION, "group", "add" or "remove", group, person]` is answered `["ok", "changed"]` or `["ok", "already so"]` (task
 //!   T520);
 //! - `[VERSION, "erase-files"]` is answered `["erased", how many]`, and `[VERSION, "erase-journal", length and number of records of the
@@ -32,6 +32,7 @@
 //!   the new journal, which the command left in the data directory (`erase`, task T578);
 //! - `[VERSION, "retention", room or empty, days, "forever" or "server"]`, `[VERSION, "hold", case, "person", "room" or
 //!   "everything", which]` and `[VERSION, "hold-end", case]` are answered the same way (task T577);
+//! - `[VERSION, "rule", what, for whom]` is answered the same way, in the words of `rules_admin` (task T656);
 //! - `[VERSION, "person-detail", person, field, text]` is answered the same way (task T560), and so is
 //!   `[VERSION, "person-picture", person, "off"]` (task T561);
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
@@ -96,6 +97,7 @@ use crate::keeping_admin;
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
 use crate::person_admin::{self, Farewell};
 use crate::room_admin::{self, List};
+use crate::rules_admin;
 use crate::service_admin::{self, Record};
 use crate::service_refusals::Shown;
 use crewcraft_accounts::identity::normalize_email;
@@ -343,6 +345,7 @@ fn answer(
             let room = Some(*room).filter(|room| !room.is_empty());
             rooms_change(rooms, |rooms| keeping_admin::keep(rooms, record, room, period)).map(changed_reply)
         }
+        [VERSION, "rule", what, who] => rooms_change(rooms, |rooms| rules_admin::set(rooms, record, what, who)).map(changed_reply),
         [VERSION, "hold", case, kind, which] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 let which = if *kind == "person" { canonical(which)? } else { (*which).to_owned() };
@@ -424,6 +427,7 @@ fn list_of<'a>(which: &str, of: &'a str, now_ms: u64) -> Option<List<'a>> {
         "directory" => Some(List::Directory),
         "group" => Some(List::Group { name: of }),
         "kept" => Some(List::Kept { now_ms }),
+        "rules" => Some(List::Rules { person: Some(of).filter(|of| !of.is_empty()) }),
         "usage" => Some(List::Usage { days: of, now_ms }),
         "call-quality" => Some(List::CallQuality { days: of, now_ms }),
         _ => None,
@@ -441,6 +445,7 @@ fn list_words(list: List<'_>) -> (&'static str, &str) {
         List::Usage { days, .. } => ("usage", days),
         List::CallQuality { days, .. } => ("call-quality", days),
         List::Kept { .. } => ("kept", ""),
+        List::Rules { person } => ("rules", person.unwrap_or_default()),
     }
 }
 
@@ -734,6 +739,11 @@ impl ControlClient {
     /// Keep messages for `period` in `room`, or without one on the server (task T577); `false` when it was so already.
     pub fn retention(self, room: Option<&str>, period: &str) -> io::Result<bool> {
         self.changed(&[VERSION, "retention", room.unwrap_or_default(), period])
+    }
+
+    /// Let only `who` do `what` (`rules_admin::set`); `false` when it was so already.
+    pub fn rule(self, what: &str, who: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "rule", what, who])
     }
 
     /// Hold the person, the room or everything for a case (`keeping_admin::hold`); `false` when it was so already.

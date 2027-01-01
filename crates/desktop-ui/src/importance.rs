@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crewcraft_client_core::room_view::Importance;
+use crewcraft_client_core::rules::Doing;
 use crewcraft_ui_model::Command;
 use egui::{RichText, Ui};
 
@@ -49,6 +50,11 @@ impl Marks {
         self.chosen.get(room).copied()
     }
 
+    /// The person may not mark a message as urgent any more (T656): what was to be urgent is important.
+    pub(crate) fn nothing_urgent(&mut self) {
+        self.chosen.values_mut().for_each(|importance| *importance = Importance::Important);
+    }
+
     pub(crate) fn forget(&mut self, room: &str) {
         self.chosen.remove(room);
         self.messages.remove(room);
@@ -84,6 +90,7 @@ impl Window {
     pub(crate) fn importance_ui(&mut self, ui: &mut Ui, room: &str) {
         if self.marks.open.as_deref() == Some(room) {
             let mut chosen = None;
+            let urgent = self.may(Doing::UrgentMessages);
             ui.horizontal_wrapped(|ui| {
                 let important = ui.button("Important");
                 if std::mem::take(&mut self.marks.focus_first) {
@@ -92,14 +99,15 @@ impl Window {
                 if important.clicked() {
                     chosen = Some(Importance::Important);
                 }
-                if ui.button("Urgent").clicked() {
+                if urgent && ui.button("Urgent").clicked() {
                     chosen = Some(Importance::Urgent);
                 }
                 if ui.button("Cancel importance").clicked() {
                     self.close_importance();
                 }
             });
-            ui.weak("Urgent: people whose CrewCraft is running are told again every 2 minutes until they read it, for 20 minutes at most.");
+            let says = "Urgent: people whose CrewCraft is running are told again every 2 minutes until they read it, for 20 minutes at most.";
+            ui.weak(if urgent { says } else { "Your organization does not let you send urgent messages." });
             if let Some(importance) = chosen {
                 self.marks.open = None;
                 self.marks.chosen.insert(room.to_owned(), importance);

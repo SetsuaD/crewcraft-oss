@@ -7,11 +7,13 @@
 use std::sync::Arc;
 
 use crewcraft_proto::push::MAX_ATTACHMENTS;
+use crewcraft_proto::rules::Doing;
 pub use egui::ColorImage;
 use egui::{Event, Id, Ui};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder as _};
 
+use crate::attach::NO_FILES;
 use crate::clock::Clock;
 use crate::{Action, Window, utc_time};
 
@@ -33,6 +35,10 @@ impl Window {
         // Somebody who pastes with the focus on no text means the message.
         let elsewhere = ui.ctx().text_edit_focused() && !ui.memory(|memory| memory.has_focus(composer));
         for picture in pictures {
+            if !self.may(Doing::SendFiles) {
+                self.notice = Some(NO_FILES.to_owned());
+                return;
+            }
             if elsewhere || !new {
                 self.notice = Some("A picture can be pasted only into a new message.".to_owned());
                 return;

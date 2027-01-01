@@ -87,6 +87,7 @@ mod sections;
 pub mod server_keeping;
 pub mod server_look;
 pub mod server_rooms;
+pub mod server_rules;
 mod share;
 mod share_channel;
 mod shared_notes;
@@ -131,6 +132,7 @@ use std::fmt;
 
 use chrono::{DateTime, Datelike};
 use crewcraft_client_core::room_view::{Shown, Unloaded};
+use crewcraft_client_core::rules::Doing;
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot};
 use crewcraft_ui_model::composer::Composer;
 use crewcraft_ui_model::feed::feed_rows;
@@ -444,6 +446,10 @@ pub enum Update {
     AdministrationOffered(bool),
     /// Whether the server says how the apps look, so that an administrator can set it (task T654).
     LookOffered(bool),
+    /// Whether the server can have rules about what people may do, so that an administrator can set them (task T656).
+    RulesOffered(bool),
+    /// What the organization does not let the person do (task T656).
+    Barred(crewcraft_client_core::rules::Barred),
     /// The theme file that `Command::ReadTheme` named, or why it is none.
     ThemeRead(Result<Vec<u8>, String>),
     /// The logo made from the file that `Command::ReadLogo` named, or why there is none.
@@ -1075,6 +1081,8 @@ impl fmt::Debug for Update {
             Self::TeamsLike(offered) => f.debug_tuple("TeamsLike").field(offered).finish(),
             Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
             Self::LookOffered(offered) => f.debug_tuple("LookOffered").field(offered).finish(),
+            Self::RulesOffered(offered) => f.debug_tuple("RulesOffered").field(offered).finish(),
+            Self::Barred(barred) => f.debug_tuple("Barred").field(barred).finish(),
             Self::ThemeRead(read) => f.debug_tuple("ThemeRead").field(&read.as_ref().map(Vec::len)).finish(),
             Self::LogoRead(read) => f.debug_tuple("LogoRead").field(&read.as_ref().map(Vec::len)).finish(),
             Self::AdministrationOffered(offered) => f.debug_tuple("AdministrationOffered").field(offered).finish(),
@@ -1428,6 +1436,9 @@ pub struct Window {
     administration: administration::Administration,
     server_rooms: server_rooms::ServerRooms,
     server_look: server_look::ServerLook,
+    server_rules: server_rules::ServerRules,
+    /// What the organization does not let the person do (T656).
+    barred: crewcraft_client_core::rules::Barred,
     look_into: look_into::LookInto,
     later: later::Later,
     polls: polls::Polls,
@@ -1850,6 +1861,8 @@ struct Bubbles<'a> {
     can_stick: bool,
     /// Whether the person may delete what others wrote here (T477).
     moderates: bool,
+    /// What the organization does not let them do (T656).
+    barred: crewcraft_client_core::rules::Barred,
     /// Whether the server tells what a message said before it was edited (T479).
     versions: bool,
     /// Whether there are links to messages here (T498).
@@ -2294,10 +2307,13 @@ impl Window {
                     self.administration = administration::Administration::default();
                     self.server_rooms = server_rooms::ServerRooms::default();
                     self.server_look = server_look::ServerLook::default();
+                    self.server_rules = server_rules::ServerRules::default();
                 }
                 self.administration.offered = offered;
             }
             Update::LookOffered(offered) => self.server_look.offered = offered,
+            Update::RulesOffered(offered) => self.server_rules.offered = offered,
+            Update::Barred(barred) => self.now_barred(barred),
             Update::ThemeRead(read) => self.theme_read(read),
             Update::LogoRead(read) => self.logo_read(read),
             Update::Administered { act, answer } => self.administered(&act, answer),
@@ -2629,6 +2645,8 @@ impl Window {
                 self.administration = administration::Administration::default();
                 self.server_rooms = server_rooms::ServerRooms::default();
                 self.server_look = server_look::ServerLook::default();
+                self.server_rules = server_rules::ServerRules::default();
+                self.barred = crewcraft_client_core::rules::Barred::default();
                 self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
                 self.polls = polls::Polls::default();
@@ -2788,6 +2806,7 @@ impl Window {
             self.administration_ui(ui);
             self.server_rooms_ui(ui);
             self.server_look_ui(ui);
+            self.server_rules_ui(ui);
             self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
@@ -3418,6 +3437,7 @@ impl Window {
             can_keep: self.library.offered,
             can_stick: self.stickers.offered,
             moderates: self.moderates.contains(room),
+            barred: self.barred,
             versions: self.versions.offered,
             can_link: !self.server.is_empty(),
             reactions: &reactions,
@@ -3674,6 +3694,7 @@ impl Window {
                     self.administration_button(ui);
                     self.server_rooms_button(ui);
                     self.server_look_button(ui);
+                    self.server_rules_button(ui);
                     self.feedback_button(ui, true);
                     self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
@@ -3871,6 +3892,7 @@ impl Window {
             || self.administration.open
             || self.server_rooms.open
             || self.server_look.open
+            || self.server_rules.open
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()
@@ -4735,7 +4757,7 @@ impl Window {
                 let count = open.participants.len() + self.call_guests.get(room).map_or(0, |guests| guests.len());
                 ui.add(egui::Label::new(format!("{says} ({count})")).truncate());
             }
-            None if self.nobody_answers(room) => {}
+            None if !self.may_call(room) => {}
             None => {
                 if ui.button("Video call").clicked() {
                     self.video_call_started(room);
@@ -4836,6 +4858,7 @@ impl Window {
             can_keep: self.library.offered,
             can_stick: self.stickers.offered,
             moderates: self.moderates.contains(room),
+            barred: self.barred,
             versions: self.versions.offered,
             can_link: !self.server.is_empty(),
             reactions: &reactions,
@@ -5191,7 +5214,8 @@ impl Window {
         let something = !self.draft.trim().is_empty() || !pending.is_empty();
         let can_wait = self.sends_later() && something && self.phone_files.adding_to(room) == 0 && !self.voice.records_for(room);
         let mut record = false;
-        if editing.is_none() && self.phone_files.offered {
+        let sends = self.may(Doing::SendFiles);
+        if editing.is_none() && self.phone_files.offered && sends {
             let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
             let (later, polls, stickers, voice) = (&mut self.later, &mut self.polls, &mut self.stickers, &self.voice);
             let emojis = &mut self.emojis;
@@ -5327,16 +5351,20 @@ impl Window {
     fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool, can_wait: bool) -> bool {
         let Some(mut typed) = self.attach_path.take() else {
             let mut record = false;
+            let sends = self.may(Doing::SendFiles);
+            let hint = hint && sends;
             let buttons = |ui: &mut Ui| {
-                let button = ui.button("Attach file");
-                if self.attach_focus == Some(false) {
-                    button.request_focus();
-                    self.attach_focus = None;
+                if sends {
+                    let button = ui.button("Attach file");
+                    if self.attach_focus == Some(false) {
+                        button.request_focus();
+                        self.attach_focus = None;
+                    }
+                    if button.clicked() {
+                        self.attach_files(room);
+                    }
+                    record = self.voice.button_ui(ui, &mut self.focus_to);
                 }
-                if button.clicked() {
-                    self.attach_files(room);
-                }
-                record = self.voice.button_ui(ui, &mut self.focus_to);
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 self.format_bar.button_ui(ui);
                 self.emojis.button_ui(ui, &mut self.focus_to);
@@ -5949,13 +5977,16 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
             if confirming {
                 confirm_delete_ui(ui, cursor, "Delete this message?", focus_to, &mut action);
             } else {
-                let delete = ui.button("Delete");
-                focus_if(focus_to, Return::Delete(cursor), &delete);
-                if delete.clicked() {
-                    action = Some(MessageAction::AskDelete);
+                if !look.barred.has(Doing::DeleteMessages) {
+                    let delete = ui.button("Delete");
+                    focus_if(focus_to, Return::Delete(cursor), &delete);
+                    if delete.clicked() {
+                        action = Some(MessageAction::AskDelete);
+                    }
                 }
                 // A forwarded message says what someone else wrote (T440), and a poll what people chose from (T488).
-                if !look.origins.contains_key(&cursor) && look.polls.at(cursor).is_none() && ui.button("Edit").clicked() {
+                let changes = !look.barred.has(Doing::EditMessages) && !look.origins.contains_key(&cursor) && look.polls.at(cursor).is_none();
+                if changes && ui.button("Edit").clicked() {
                     action = Some(MessageAction::Edit(cursor, text));
                 }
                 answer_ui(ui, cursor, look, &mut action);

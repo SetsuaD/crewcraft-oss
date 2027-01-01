@@ -33,6 +33,7 @@ use crewcraft::people_commands;
 use crewcraft::place_commands::{self, COMMANDS as PLACE_COMMANDS};
 use crewcraft::reaction_commands::{self, COMMANDS as REACTION_COMMANDS};
 use crewcraft::room_commands::{self, printable};
+use crewcraft::rule_commands::{self, COMMANDS as SERVER_RULE_COMMANDS};
 use crewcraft::second_start;
 #[cfg(not(target_os = "ios"))]
 use crewcraft::second_start::Start;
@@ -790,7 +791,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {SERVER_LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {SERVER_LOOK_COMMANDS}, {SERVER_RULE_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
                         room_commands::COMMANDS,
                         meeting_commands::COMMANDS
                     );
@@ -806,7 +807,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
             } else if let Some((importance, message)) = marked_message(command) {
                 match active.marked(importance, |active| active.post(room, message)) {
                     Ok(cursor) => println!("Sent at {cursor}."),
-                    Err(error) => eprintln!("Post failed ({error:?})."),
+                    Err(error) => eprintln!("Post failed ({}).", rule_commands::why(&error)),
                 }
             } else if let Some(arguments) = command.strip_prefix("edit ") {
                 if let Some((cursor, message)) = arguments.split_once(' ')
@@ -814,7 +815,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 {
                     match active.edit(room, target, message) {
                         Ok(cursor) => println!("Edited {target} at {cursor}."),
-                        Err(error) => eprintln!("Edit failed ({error:?})."),
+                        Err(error) => eprintln!("Edit failed ({}).", rule_commands::why(&error)),
                     }
                 } else {
                     eprintln!("Use edit <cursor> <message>.");
@@ -823,7 +824,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 if let Ok(target @ 1..) = cursor.parse::<u64>() {
                     match active.delete(room, target) {
                         Ok(cursor) => println!("Deleted {target} at {cursor}."),
-                        Err(error) => eprintln!("Delete failed ({error:?})."),
+                        Err(error) => eprintln!("Delete failed ({}).", rule_commands::why(&error)),
                     }
                 } else {
                     eprintln!("Use delete <cursor>.");
@@ -888,6 +889,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 .or_else(|| device_commands::run(active, command))
                 .or_else(|| people_commands::run(active, endpoint, command))
                 .or_else(|| look_commands::run(active, endpoint, command))
+                .or_else(|| rule_commands::run(active, endpoint, command))
             {
                 match answer {
                     Ok(said) => println!("{said}"),
@@ -895,7 +897,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {SERVER_LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {SERVER_LOOK_COMMANDS}, {SERVER_RULE_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     meeting_commands::COMMANDS,
                     device_commands::COMMANDS,

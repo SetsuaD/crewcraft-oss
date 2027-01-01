@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use crewcraft_proto::members::MemberRole;
+use crewcraft_proto::rules::Doing;
 use crewcraft_proto::teams::{ChannelKind, Team};
 use egui::{Button, RichText, Ui};
 
@@ -83,12 +84,12 @@ impl Window {
 
     /// Whether the person can add a channel to `team`: they lead it, and it is not archived (T538).
     pub(crate) fn takes_channels(&self, team: &Team) -> bool {
-        leads(team) && !general(team).is_some_and(|room| self.put_away(room))
+        self.may(Doing::CreateRooms) && leads(team) && !general(team).is_some_and(|room| self.put_away(room))
     }
 
     /// The button that opens the form for a team, `height` high, when the server has teams.
     pub(crate) fn new_team_button(&mut self, ui: &mut Ui, height: f32) {
-        if self.teams.offered {
+        if self.teams.offered && self.may(Doing::CreateRooms) {
             self.form_button(ui, height, "New team", Making::Team);
         }
     }

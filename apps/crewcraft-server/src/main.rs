@@ -49,6 +49,7 @@ use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server::person_admin;
 use crewcraft_server::room_admin::{self, List};
+use crewcraft_server::rules_admin;
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
 use crewcraft_server::service_admin::{self, Record};
@@ -143,6 +144,12 @@ crewcraft-server group-remove <data-directory> <group> <person>
     A group is there from its first person to its last, and gives nobody access to anything.
 crewcraft-server groups <data-directory> [<group>]
     List the groups and how many people each has, or the people in one.
+crewcraft-server rule <data-directory> <what> everybody|nobody|only <group>,<group>|except <group>,<group>
+    Say whom the organization lets do something: edit-messages and delete-messages (their own), create-rooms (and teams and
+    channels), urgent-messages, send-files, start-calls (and schedule meetings) or invite-guests. It counts at once, for
+    administrators too, and takes nothing back that was made before. At first everybody may do all of it.
+crewcraft-server rules <data-directory> [<email>]
+    Show these rules, or what one person may do and the rule that says so.
 crewcraft-server retention <data-directory> [<days>|forever [--room <room>]]
 crewcraft-server retention <data-directory> server --room <room>
     How long messages are kept: forever, unless you say after how many days they go, for the whole server or for one
@@ -331,6 +338,12 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, person, off] if command == "person-picture" && off == "off" => person_picture_off(Path::new(data), &lab_email(person)?)?,
         [command, data] if command == "directory" => show_list(Path::new(data), List::Directory, "Nobody has an account.")?,
         [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
+        [command, data, what, who @ ..] if command == "rule" && !who.is_empty() => {
+            let who = who.iter().map(text_arg).collect::<Result<Vec<_>, _>>()?.join(" ");
+            set_rule(Path::new(data), text_arg(what)?, &who)?;
+        }
+        [command, data] if command == "rules" => show_list(Path::new(data), List::Rules { person: None }, "")?,
+        [command, data, person] if command == "rules" => show_list(Path::new(data), List::Rules { person: Some(&lab_email(person)?) }, "")?,
         [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
         [command, data, days] if command == "usage" => show_list(Path::new(data), List::Usage { days: text_arg(days)?, now_ms: now_ms() }, "")?,
         [command, data] if command == "look" => show_look(Path::new(data))?,
@@ -1380,6 +1393,16 @@ fn change_group(data: &Path, name: &str, person: &str, on: bool) -> io::Result<(
         (false, false) => "was not in",
     };
     println!("{person} {now} the group {name}.");
+    Ok(())
+}
+
+/// `rule` (task T656).
+fn set_rule(data: &Path, what: &str, who: &str) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.rule(what, who)?, {
+        let (mut installation, _) = open_offline(data)?;
+        rules_admin::set(&mut installation.rooms, now_in(&Audit::open(data)), what, who).map_err(io::Error::other)?
+    });
+    println!("{what}: {who}{}.", if changed { "" } else { ", as before" });
     Ok(())
 }
 

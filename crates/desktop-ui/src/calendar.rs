@@ -15,6 +15,7 @@
 
 use crewcraft_proto::guest::MAX_GUEST_NAME;
 use crewcraft_proto::meeting::{Audience, MAX_AGENDA, MAX_DURATION, MAX_TITLE, Meeting, MeetingState};
+use crewcraft_proto::rules::Doing;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingDraft};
 use egui::{Button, ComboBox, Key, RichText, ScrollArea, TextEdit, Ui};
@@ -395,13 +396,14 @@ impl Window {
                     if ui.button("Next week").clicked() {
                         weeks = Some(self.calendar.weeks + 1);
                     }
-                    if self.calendar.form.is_none() {
+                    if self.calendar.form.is_none() && self.may(Doing::StartCalls) {
                         let schedule = ui.button("Schedule a meeting");
                         focus_if(&mut self.calendar.focus_to, Return::Schedule, &schedule);
                         if schedule.clicked() {
                             self.new_meeting_form(None);
                         }
-                        if self.guest_lobby.available {
+                        // It is a meeting too, so it takes both.
+                        if self.guest_lobby.available && self.may(Doing::InviteGuests) {
                             let guest = ui.add_enabled(!self.guest_lobby.creating, Button::new("Schedule guest meeting"));
                             focus_if(&mut self.calendar.focus_to, Return::ScheduleGuest, &guest);
                             if guest.clicked() {

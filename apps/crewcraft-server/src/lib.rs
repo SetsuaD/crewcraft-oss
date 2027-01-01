@@ -38,6 +38,7 @@ pub mod media_check;
 pub mod media_link;
 pub mod person_admin;
 pub mod room_admin;
+pub mod rules_admin;
 pub mod server_install;
 pub mod server_look;
 pub mod server_name;

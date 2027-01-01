@@ -55,6 +55,7 @@ pub mod reaction_commands;
 pub mod renewal;
 pub mod ringer;
 pub mod room_commands;
+pub mod rule_commands;
 pub mod saved_file;
 pub mod second_start;
 #[cfg(feature = "selftest")]

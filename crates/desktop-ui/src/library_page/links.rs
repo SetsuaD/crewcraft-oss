@@ -289,6 +289,7 @@ impl Window {
         // The dialog is the innermost thing open: what is behind it does not hear this key too.
         let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         let (clock, from) = (self.clock, self.files_from());
+        let sends = self.may(crewcraft_client_core::rules::Doing::SendFiles);
         let dialog = &mut self.opened_link;
         let opener = *dialog.opener.get_or_insert_with(|| ui.memory(|memory| memory.focused()));
         let mut pressed = None;
@@ -300,7 +301,7 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            dialog_ui(ui, dialog, clock, from == FilesFrom::Phone, &mut pressed);
+            dialog_ui(ui, dialog, clock, (from == FilesFrom::Phone, sends), &mut pressed);
         });
         let Some(did) = pressed.or_else(|| (escape || shown.should_close()).then_some(Pressed::Close)) else { return };
         let there = dialog.shared.as_ref().and_then(|shared| shared.as_ref().ok()).map(|shared| (shared.document, shared.name.clone()));
@@ -345,7 +346,7 @@ impl Window {
     }
 }
 
-fn dialog_ui(ui: &mut Ui, dialog: &mut OpenedLink, clock: Option<Clock>, picks: bool, pressed: &mut Option<Pressed>) {
+fn dialog_ui(ui: &mut Ui, dialog: &mut OpenedLink, clock: Option<Clock>, (picks, sends): (bool, bool), pressed: &mut Option<Pressed>) {
     let shared = dialog.shared.as_ref().and_then(|shared| shared.as_ref().ok());
     ui.heading(shared.map_or("Shared document", |shared| shared.name.as_str()));
     live_label(ui, "crewcraft-opened-link", RichText::new(dialog.describe(clock)));
@@ -370,7 +371,7 @@ fn dialog_ui(ui: &mut Ui, dialog: &mut OpenedLink, clock: Option<Clock>, picks: 
                 *pressed = Some(Pressed::Copy);
             }
         }
-        if may_save && (picks || dialog.path.is_none()) {
+        if may_save && sends && (picks || dialog.path.is_none()) {
             let version = ui.add_enabled(!dialog.sending, Button::new("Save a new version"));
             focus_if(&mut dialog.focus_to, Focus::AddFile, &version);
             if version.clicked() {

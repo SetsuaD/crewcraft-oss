@@ -73,6 +73,7 @@ use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
+use crewcraft_proto::rules::Barred;
 use crewcraft_proto::server_look::{LookAct, LookHash, ServerLook};
 use crewcraft_proto::suggestions::Suggested;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
@@ -97,6 +98,7 @@ use crate::library_tree::{self, Job};
 use crate::link_previews::Links;
 use crate::loopback::LoopbackError;
 use crate::pictures::picture_at;
+use crate::rule_commands::{E_NOT_BY_RULE, NOT_BY_RULE};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{
     Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, FileOpError, MeetingSave, ResumeTicket, SignedInSession, valid_room,
@@ -387,6 +389,10 @@ pub enum Event {
     AdministrationOffered(bool),
     /// Whether the server says how the apps look (task T654).
     LookOffered(bool),
+    /// Whether the server can have rules about what people may do (task T656).
+    RulesOffered(bool),
+    /// What the organization does not let the person do, after every `SignedIn` and when it changes (task T656).
+    Barred(Barred),
     /// The answer to `act`, after `Command::Administer`, or why it was not done.
     Administered {
         act: AdminAct,
@@ -1100,6 +1106,7 @@ impl std::fmt::Display for Problem {
             Self::Handshake => "The server's identity could not be verified, or it did not accept this device.",
             Self::Device => "This device's saved identity cannot be used. Enroll it again.",
             Self::SignInRefused => "Email, password or code not accepted. Wait for a new code and try again.",
+            Self::Refused(E_NOT_BY_RULE) => NOT_BY_RULE,
             Self::Refused(404) => "That room was not found.",
             Self::Refused(_) => "The server refused that request.",
             Self::Lost(_) => "The connection to the server was lost.",
@@ -1351,6 +1358,7 @@ pub(crate) fn meeting_refusal(code: u16) -> &'static str {
         3 => "This meeting can no longer be changed, or you may not change it.",
         4 => "Check the title, start, length and agenda: the meeting must not end in the past.",
         14 => "That meeting was not found.",
+        E_NOT_BY_RULE => NOT_BY_RULE,
         _ => "The server refused that change.",
     }
 }
@@ -1410,6 +1418,7 @@ pub(crate) fn guest_refusal(code: u16) -> &'static str {
         4 => "Check the meeting details and the guest link expiry.",
         3 => "You cannot make that change to this lobby.",
         14 | 18 => "That guest or meeting is unavailable.",
+        E_NOT_BY_RULE => NOT_BY_RULE,
         _ => "The guest lobby could not be opened or changed.",
     }
 }
@@ -1690,6 +1699,7 @@ impl Worker {
             session: None,
             me: String::new(),
             left_out_told: 0,
+            barred: Barred::default(),
             open: None,
             beside: BTreeSet::new(),
             followed: BTreeSet::new(),
@@ -1935,6 +1945,8 @@ struct Run {
     me: String,
     /// How many rooms the person was told are left out (task T354): a reconnection does not say it again.
     left_out_told: usize,
+    /// What the window was told the person may not do (T656).
+    barred: Barred,
     open: Option<String>,
     /// The rooms whose conversations are in windows of their own (task T634).
     beside: BTreeSet<String>,
@@ -2707,6 +2719,7 @@ impl Run {
         let finds = session.finds();
         let administers = session.administers();
         let says_look = session.server_look_offered();
+        let has_rules = session.rules_offered();
         let looks_into = session.looks_into();
         let a_service_looks = session.a_service_looks();
         let teams_like = session.makes_teams_like();
@@ -2790,6 +2803,7 @@ impl Run {
         self.emit(Event::FindOffered(finds));
         self.emit(Event::AdministrationOffered(administers));
         self.emit(Event::LookOffered(says_look));
+        self.emit(Event::RulesOffered(has_rules));
         self.emit(Event::LookIntoOffered(looks_into));
         self.emit(Event::ServiceLooks(a_service_looks));
         self.emit(Event::TeamsLike(teams_like));
@@ -2816,6 +2830,7 @@ impl Run {
         for room in gone {
             self.drop_room(&room);
         }
+        self.refresh_barred(true);
         // An open Members pane shows what is so now: people may have changed while the connection was away.
         self.list_members(true);
         if guests_offered {
@@ -3751,6 +3766,7 @@ impl Run {
                     (E_NOT_ALLOWED, New::Channel { .. }) => "Only an admin or an owner of the team can add a channel.".to_owned(),
                     (E_NO_SUCH_ROOM, New::Channel { .. }) => "You are no longer in this team.".to_owned(),
                     (E_NO_SUCH_ROOM, New::TeamLike(_)) => "You are no longer in the team whose channels you chose. No team was made.".to_owned(),
+                    (E_NOT_BY_RULE, _) => format!("Your organization does not let you make a {word}."),
                     _ => format!("The server did not make the {word}."),
                 },
                 Err(error) => {
@@ -4783,6 +4799,21 @@ impl Run {
         };
         self.emit(Event::OwnDevicesFailed(reason));
         self.list_devices("");
+    }
+
+    /// Look what the organization does not let the person do, and say so when it changed, or with `tell` when there is anything (T656).
+    fn refresh_barred(&mut self, tell: bool) {
+        let Some(session) = self.session.as_mut() else { return };
+        match session.may_do() {
+            Ok(barred) if barred != self.barred || tell && barred != Barred::default() => {
+                self.barred = barred;
+                self.emit(Event::Barred(barred));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
     }
 
     /// Look whether another of the person's devices changed the sections (T447).
@@ -6137,6 +6168,7 @@ impl Run {
             self.read_library(false);
             self.read_tabs();
             self.refresh_sections();
+            self.refresh_barred(false);
             self.refresh_reports();
             self.refresh_waiting();
             self.refresh_suggestions();

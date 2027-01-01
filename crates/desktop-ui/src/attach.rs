@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use crewcraft_proto::push::MAX_ATTACHMENTS;
+use crewcraft_proto::rules::Doing;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::{Ask, News, Put};
 
@@ -46,6 +47,9 @@ pub(crate) enum FilesFrom {
     /// A path the person types.
     Path,
 }
+
+/// What somebody reads who drops or pastes a file and may send none.
+pub(crate) const NO_FILES: &str = "Your organization does not let you send files.";
 
 impl Window {
     pub(crate) fn files_from(&self) -> FilesFrom {
@@ -107,6 +111,10 @@ impl Window {
 
     /// Upload `files`, chosen for or dropped on `room`, to attach to the next message there.
     pub(crate) fn add_files(&mut self, room: &str, mut files: Vec<PathBuf>) {
+        if !files.is_empty() && !self.may(Doing::SendFiles) {
+            self.notice = Some(NO_FILES.to_owned());
+            return;
+        }
         let most = MAX_ATTACHMENTS.saturating_sub(self.pending_files(room).len() + self.phone_files.adding_to(room));
         if files.len() > most {
             files.truncate(most);

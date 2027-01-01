@@ -86,6 +86,8 @@ pub const E_CODE_NEEDED: u16 = 35;
 pub const E_CODE_WRONG: u16 = 36;
 /// The message has as many different reactions as one can have (task T643).
 pub const E_TOO_MANY_REACTIONS: u16 = 37;
+/// The organization does not let the person do this (task T656, `rules`).
+pub const E_NOT_BY_RULE: u16 = 38;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -253,6 +255,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::AppUpdate { .. }
         | Request::AppPackage(_)
         | Request::ServerLook(_)
+        | Request::MayDo
         | Request::ListDevices
         | Request::EndDevice { .. }
         | Request::DeviceCode(_) => {

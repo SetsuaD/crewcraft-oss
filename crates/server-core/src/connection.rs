@@ -624,6 +624,7 @@ impl Connection {
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
                 || (matches!(request, Request::Stickers(_)) && self.more & crewcraft_proto::more::STICKERS == 0)
                 || (matches!(request, Request::Tabs { .. }) && self.more & crewcraft_proto::more::TABS == 0)
+                || (matches!(request, Request::MayDo) && self.more & crewcraft_proto::more::RULES == 0)
                 || (matches!(request, Request::Venues(_)) && self.more & crewcraft_proto::more::VENUES == 0)
                 || (matches!(request, Request::React { reaction: Reaction::Emoji(_), .. }) && self.more & crewcraft_proto::more::ANY_REACTION == 0)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
@@ -671,6 +672,10 @@ impl Connection {
                         | Request::ServerLook(_)
                 ) {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
+            } else if !self.service && server.keeps_from(&self.user, &request) {
+                (refusal_of(crate::dispatch::E_NOT_BY_RULE), None)
+            } else if matches!(request, Request::MayDo) {
+                (Response::Ok { cursor: server.barred(&self.user).0 }, None)
             } else if let Request::MoreFeatures { features } = &request {
                 let feedback = if self.takes_feedback { 0 } else { crewcraft_proto::more::FEEDBACK };
                 let service_looks = if self.a_service_looks { 0 } else { crewcraft_proto::more::SERVICE_LOOKS };
@@ -1178,6 +1183,14 @@ trait Reads {
     fn importance_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::importance::Importance> {
         None
     }
+    /// What the person may not do (task T656).
+    fn barred(&self, _user: &str) -> crewcraft_proto::rules::Barred {
+        crewcraft_proto::rules::Barred::default()
+    }
+    /// Whether `request` is something the person may not do.
+    fn keeps_from(&self, _user: &str, _request: &Request) -> bool {
+        false
+    }
     /// `DurableServer::kept_rooms`: the rules in memory alone do not have it.
     fn kept_rooms(&self, _listed: &[String]) -> Vec<(String, u32)> {
         Vec::new()
@@ -1226,6 +1239,12 @@ impl Reads for Server {
 }
 
 impl Reads for DurableServer {
+    fn barred(&self, user: &str) -> crewcraft_proto::rules::Barred {
+        DurableServer::barred(self, user)
+    }
+    fn keeps_from(&self, user: &str, request: &Request) -> bool {
+        DurableServer::keeps_from(self, user, request)
+    }
     fn kept_rooms(&self, listed: &[String]) -> Vec<(String, u32)> {
         DurableServer::kept_rooms(self, listed)
     }

@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use crewcraft_client_core::room_view::RoomSetting;
+use crewcraft_client_core::rules::Doing;
 use crewcraft_ui_model::Command;
 use egui::{Button, Key, Label, RichText, ScrollArea, Ui};
 
@@ -94,6 +95,11 @@ impl Window {
     /// Whether a call in `room` could reach nobody: it has the person's own notes, or is a direct message with a service.
     pub(crate) fn nobody_answers(&self, room: &str) -> bool {
         self.is_notes(room) || self.room_labels.get(room).is_some_and(|label| crewcraft_proto::service::name_of(label).is_some())
+    }
+
+    /// Whether the person can begin a call in `room`.
+    pub(crate) fn may_call(&self, room: &str) -> bool {
+        self.may(Doing::StartCalls) && !self.nobody_answers(room)
     }
 
     /// What the person reads for `room`: the other person's address in a direct message, else its name.

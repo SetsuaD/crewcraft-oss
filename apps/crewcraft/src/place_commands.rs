@@ -4,6 +4,7 @@
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::room_commands::printable;
+use crate::rule_commands::{E_NOT_BY_RULE, NOT_BY_RULE};
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
@@ -87,6 +88,7 @@ fn why(error: &LabError) -> String {
         LabError::Chat(ChatError::Rejected(E_NO_SUCH_PERSON)) => "Somebody you named is not on this server. Look with people.".into(),
         LabError::Chat(ChatError::Rejected(E_BAD_NAME)) => "A room name is 1 to 64 characters, none of them invisible.".into(),
         LabError::Chat(ChatError::Rejected(E_TOO_MANY_ROOMS)) => "You have started as many as one person can in a day.".into(),
+        LabError::Chat(ChatError::Rejected(E_NOT_BY_RULE)) => NOT_BY_RULE.into(),
         LabError::Usage => "That name or address is too long, or those are too many people.".into(),
         other => format!("That failed ({other:?})."),
     }

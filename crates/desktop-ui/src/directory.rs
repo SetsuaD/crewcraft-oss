@@ -9,6 +9,7 @@
 //! Cards open from one another, so the dialog keeps the way it went: Back and Esc go one card back, then to the list.
 
 use crewcraft_client_core::directory::{Card, Details, DirectoryAnswer, DirectoryAsk, Entry, Field, MAX_DETAIL_CHARS};
+use crewcraft_client_core::rules::Doing;
 use crewcraft_ui_model::Command;
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 
@@ -393,6 +394,7 @@ impl Window {
         let directs = self.direct.offered();
         let card = self.directory.shown().cloned();
         let from = self.files_from();
+        let calls = self.may(Doing::StartCalls);
         let (dialog, faces, actions) = (&mut self.directory, &self.faces, &mut self.actions);
         let title = match &card {
             Some(Ok(card)) => card.person.called().to_owned(),
@@ -445,8 +447,8 @@ impl Window {
                     focus_if(&mut dialog.focus, Focus::First, &edit);
                     pressed = edit.clicked().then_some(Pressed::Edit);
                 } else if directs {
-                    for (text, then) in [("Message", Then::Write), ("Call", Then::Call { video: false }), ("Video call", Then::Call { video: true })]
-                    {
+                    let calls = [("Call", Then::Call { video: false }), ("Video call", Then::Call { video: true })].into_iter().filter(|_| calls);
+                    for (text, then) in [("Message", Then::Write)].into_iter().chain(calls) {
                         if button(ui, text, !busy) {
                             pressed = Some(Pressed::Open(then));
                         }

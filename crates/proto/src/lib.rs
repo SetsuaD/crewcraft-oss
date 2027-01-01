@@ -60,6 +60,7 @@ pub mod request;
 pub mod room_details;
 pub mod room_settings;
 pub mod room_stamps;
+pub mod rules;
 pub mod sections;
 pub mod series;
 pub mod server_look;

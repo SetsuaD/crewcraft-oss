@@ -20,6 +20,8 @@
 //! How long messages are kept is the same as with the command `retention`, in the same words in the audit log, for the server and
 //! for the rooms they look after. They are not told of a hold.
 //!
+//! What people may do (task T656) is the same as with the command `rule`, in the same words in the audit log.
+//!
 //! How the apps look (task T654) is what `server_look` keeps in files, and this changes the same files.
 
 use crewcraft_accounts::identity::normalize_email;
@@ -30,6 +32,7 @@ use crewcraft_proto::keeping::Keep;
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::request::{Response, encode_response};
+use crewcraft_proto::rules::RuleAct;
 use crewcraft_proto::server_look::{Colors, LookAct, LookSettings};
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
 use crewcraft_server_core::dispatch::{
@@ -40,6 +43,7 @@ use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::keeping::Period;
 use crewcraft_server_core::members::{Asked, MemberError};
 use crewcraft_server_core::new_room::Accounts;
+use crewcraft_server_core::rules::RuleError;
 use crewcraft_server_core::service;
 
 use std::sync::Mutex;
@@ -239,6 +243,32 @@ fn carry_out<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, 
             }
             Ok(Administered::Answer(AdminAnswer::Kept(kept)))
         }
+        AdminAct::Rules(act) => {
+            let mut rooms = asking.rooms.lock().map_err(|_| E_OTHER)?;
+            let person = match act {
+                RuleAct::Read { person: None } => None,
+                RuleAct::Read { person: Some(person) } => {
+                    let person = address(person)?;
+                    if !accounts.knows(&person) && !accounts.expects(&person) && !accounts.invited(&person) {
+                        return Err(E_NO_SUCH_PERSON);
+                    }
+                    Some(person)
+                }
+                RuleAct::Set { doing, who } => {
+                    let why = |error| match error {
+                        RuleError::NoSuchGroup(_) => E_NO_SUCH_PERSON,
+                        RuleError::Bad => E_BAD_TEXT,
+                        RuleError::Durable(_) => E_OTHER,
+                    };
+                    if rooms.would_set_rule(*doing, who).map_err(why)? {
+                        record(&["rule.set", doing.word(), &who.words()])?;
+                        rooms.set_rule(*doing, who.clone()).map_err(why)?;
+                    }
+                    None
+                }
+            };
+            Ok(Administered::Answer(AdminAnswer::Rules(rooms.rules_now(person.as_deref()))))
+        }
         AdminAct::Look(act) => {
             let files = asking.look.ok_or(E_OTHER)?;
             let groups = asking.rooms.lock().map_err(|_| E_OTHER)?.group_names();
@@ -354,7 +384,7 @@ pub fn frames(id: u32, done: &Administered) -> Result<Vec<u8>, CodecError> {
                 AdminAnswer::People { people, .. } => people.len(),
                 AdminAnswer::Rooms { rooms, .. } => rooms.len(),
                 AdminAnswer::RoomPeople { people, .. } => people.len(),
-                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) | AdminAnswer::Kept(_) | AdminAnswer::Look(_) => 1,
+                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) | AdminAnswer::Kept(_) | AdminAnswer::Look(_) | AdminAnswer::Rules(_) => 1,
             };
             (Response::Ok { cursor: count as u64 }, Some(encode_administration(id, answer)?))
         }

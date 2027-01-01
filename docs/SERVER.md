@@ -405,6 +405,41 @@ Pictures are kept with the files and are in every backup. They need file storage
 storage, and are at most 64 KB each. The app makes them from the middle of an image and leaves out what a photo says about
 itself, such as where it was taken. A server from before this command cannot open data with a picture.
 
+### What people may do
+
+By default everybody may do everything a room lets them do. You can keep some of it to groups of people:
+
+```sh
+sudo -u crewcraft crewcraft-server rule /var/lib/crewcraft create-rooms only office,team-leads
+sudo -u crewcraft crewcraft-server rule /var/lib/crewcraft send-files except interns
+sudo -u crewcraft crewcraft-server rule /var/lib/crewcraft invite-guests nobody
+sudo -u crewcraft crewcraft-server rule /var/lib/crewcraft create-rooms everybody      # no rule any more
+sudo -u crewcraft crewcraft-server rules /var/lib/crewcraft                            # all of them
+sudo -u crewcraft crewcraft-server rules /var/lib/crewcraft person@example.org         # what one person may do, and why
+```
+
+| Rule | What it is about |
+|---|---|
+| `edit-messages` | Changing a message one has sent |
+| `delete-messages` | Deleting a message one has sent. Who leads a room, and moderators, still delete what others wrote |
+| `create-rooms` | Making a room, a team or a channel, and going on with an imported conversation |
+| `urgent-messages` | Sending an urgent message, now or later |
+| `send-files` | Sending a file, a picture or a voice message, and putting one in a library |
+| `start-calls` | Starting a call and scheduling a meeting. Everybody still joins those of others |
+| `invite-guests` | Scheduling a meeting that guests join with a link. It takes `start-calls` too |
+
+There is one rule for each, so none contradicts another, and it is for administrators and moderators too. It counts as soon as
+it is set, and when somebody comes into a group or leaves it. What was made, sent or scheduled before stays. A group whose last
+person leaves it is gone, and its rules stay: "only" that group is nobody then, until somebody is in it again. A file that
+is there already can still be forwarded. The rules are not for [service accounts](#service-accounts), which you allow things one by one.
+
+The app leaves out what somebody may not do, within seconds, and the server refuses it from an older app too. An administrator
+sets the rules in the app under "What people may do" (Ctrl+K, "Say what people may do on this server"; on a phone under
+Account), and looks up there what one person may do and why. In the command-line chat it is `server-rules`,
+`server-rules of <address>` and `server-rules <rule> everybody|nobody|only <group>, <group>|except <group>, <group>`. The audit
+log has `rule.set <rule> <for whom>` with their name or as the operator's. A server from before this command cannot open data
+in which there was ever a rule.
+
 ### Reading the archive
 
 After an [import](IMPORT.md) people find the conversations they were in. A new colleague can be put in all of them:
@@ -466,7 +501,7 @@ nothing that is written there. They cannot put anybody in a room, themselves nei
 people is looked after in the team's General channel. The room keeps an owner who can sign in, and gets a line that names the
 administrator.
 
-An administrator also says there how long messages are kept (below).
+An administrator also says there how long messages are kept (below), and sets [what people may do](#what-people-may-do).
 
 An administrator cannot change themselves, another administrator or a moderator: do that with the commands here. The app shows
 an invitation link once and does not keep it. It names the server as you named it at `first-run`, so people must reach it by

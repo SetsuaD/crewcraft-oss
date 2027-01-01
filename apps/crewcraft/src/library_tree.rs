@@ -24,6 +24,7 @@ use crate::library_commands::{
     E_BAD_NAME, E_CONFLICT, E_LIBRARY_FULL, E_NAME_TAKEN, E_NO_SUCH_FILE, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_OVER_QUOTA, E_RATE_LIMITED, E_TOO_DEEP,
 };
 use crate::room_commands::{label, printable};
+use crate::rule_commands::E_NOT_BY_RULE;
 use crate::signed_in::{FileOpError, SignedInSession};
 use crate::transfers::Upload;
 
@@ -125,7 +126,7 @@ fn refused(error: &LabError) -> Refused {
     let LabError::Chat(ChatError::Rejected(code)) = error else { return Refused::Offline };
     match *code {
         E_NO_SUCH_ROOM | E_NO_SUCH_FILE => Refused::NotThere,
-        E_NOT_ALLOWED | E_TOO_DEEP => Refused::NotAllowed,
+        E_NOT_ALLOWED | E_TOO_DEEP | E_NOT_BY_RULE => Refused::NotAllowed,
         E_NAME_TAKEN => Refused::Taken,
         E_CONFLICT => Refused::Conflict,
         E_BAD_NAME => Refused::BadName,

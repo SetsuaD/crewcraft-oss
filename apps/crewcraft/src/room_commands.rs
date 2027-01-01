@@ -95,7 +95,10 @@ pub fn printable(text: &str) -> String {
 }
 
 fn failed(what: &str) -> impl Fn(LabError) -> String {
-    move |error| format!("{what} failed ({error:?}).")
+    move |error| match error {
+        LabError::Chat(ChatError::Rejected(crate::rule_commands::E_NOT_BY_RULE)) => crate::rule_commands::NOT_BY_RULE.to_owned(),
+        error => format!("{what} failed ({error:?})."),
+    }
 }
 
 /// `sync`: the room's messages, each with when it was sent (T439), its mark (T441), who wrote a forwarded one (T440), what

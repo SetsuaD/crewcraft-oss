@@ -149,6 +149,9 @@ impl Window {
         if matches!(act, AdminAct::Look(_)) {
             return self.look_administered(act, answer);
         }
+        if matches!(act, AdminAct::Rules(_)) {
+            return self.rules_administered(act, answer);
+        }
         let form = &mut self.administration;
         if !form.open || form.asked.as_ref() != Some(act) {
             return;

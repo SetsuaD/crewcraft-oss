@@ -11,6 +11,7 @@ use crewcraft_proto::library::{Change, Document, Entry, Find, FoundDocument, Pag
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::room_commands::{file_failed, label, printable};
+use crate::rule_commands::{E_NOT_BY_RULE, NOT_BY_RULE};
 use crate::signed_in::SignedInSession;
 use crate::worker::{downloads_path, path_in};
 
@@ -318,6 +319,7 @@ pub fn why(error: &LabError) -> String {
         E_NAME_TAKEN => "The folder has something with that name.".into(),
         E_TOO_DEEP => "A folder cannot be put there: folders would go too deep, or into themselves.".into(),
         E_LIBRARY_FULL => "The library is full.".into(),
+        E_NOT_BY_RULE => NOT_BY_RULE.into(),
         _ => format!("That failed ({error:?})."),
     }
 }

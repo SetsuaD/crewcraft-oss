@@ -204,6 +204,8 @@ under `tasks/`.
   `server-room <short name> member|admin|owner|remove <address>`.
   And they set how the app looks for everybody: the organization's name and logo, the theme and the colors to begin with, and themes of
   its own, which they see in their own window before the server gets them (`server-look`).
+  And they say what people may do, for everybody, for some groups or for all but some: change or delete what they sent, make
+  rooms, send files or urgent messages, start calls, invite guests; and see what one person may do and why (`server-rules`).
 - Say what does not work or what would be better with the Feedback button: it goes to the service whoever runs the server
   has named, with a picture of the window only if you want that, and you get the number it was given there.
 - Whoever runs the server sees how much it is used, day by day (`crewcraft-server usage`): people, messages, files and
