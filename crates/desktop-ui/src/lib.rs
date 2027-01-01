@@ -93,6 +93,7 @@ mod thread;
 mod transfers;
 mod unanswered;
 mod versions;
+mod viewer;
 pub mod voice;
 mod work_hours;
 mod writing;
@@ -127,7 +128,7 @@ use crewcraft_ui_model::feed::feed_rows;
 use crewcraft_ui_model::guest::GuestUpdate;
 use crewcraft_ui_model::room_list::RoomList;
 use crewcraft_ui_model::{Command, DraftError, FeedRow, Reaction, RoomRow};
-use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui};
 use zeroize::Zeroizing;
 
 pub use emoji::add_emoji_font;
@@ -1474,6 +1475,7 @@ pub struct Window {
     previews: HashMap<[u8; 16], Preview>,
     /// Those that move (T640).
     moving: moving::Moving,
+    viewer: viewer::Viewer,
     /// Each room's open call (T360a2).
     open_calls: HashMap<String, crewcraft_client_core::room_view::OpenCall>,
     /// Each room's call history lines by cursor (T360a2).
@@ -1601,6 +1603,8 @@ enum Return {
     /// The Emoji button by the composer (T642), and More reactions under a message (T643).
     Emoji,
     MoreReactions(u64),
+    /// A picture's View button, by its file (T644).
+    View([u8; 16]),
     Record,
     StopRecording,
     /// A poll's Close poll button, and the Keep open answer of its question.
@@ -1830,6 +1834,8 @@ enum MessageAction {
     Save(FileChip),
     /// Play this voice message, or stop it (T567).
     Play(FileChip),
+    /// Show this picture as large as the window (T644).
+    View([u8; 16]),
     /// Play this moving picture, or pause it (T640).
     Move([u8; 16]),
     /// Load more messages of this range, from its oldest end or its newest (T353); the control, if it had focus.
@@ -2301,6 +2307,8 @@ impl Window {
             Update::Forwarded { from, cursor, to } => self.forwarded(&from, cursor, &to),
             Update::NotForwarded { from, cursor, to, reason } => self.not_forwarded(&from, cursor, &to, &reason),
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
+            // Fetched again to be looked at in full: the small one stays as it is.
+            Update::Preview { file, bytes } if self.viewer.took(&file, &bytes) && !matches!(self.previews.get(&file), Some(Preview::Requested)) => {}
             Update::Preview { file, bytes } => {
                 let state = match decode_preview(&bytes) {
                     Some(image) => {
@@ -2571,6 +2579,7 @@ impl Window {
                 self.storage = None;
                 self.previews.clear();
                 self.moving.clear();
+                self.viewer = viewer::Viewer::default();
                 self.call_lines.clear();
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
@@ -2682,6 +2691,7 @@ impl Window {
             self.polls_ui(ui);
             self.stickers_ui(ui);
             self.emoji_ui(ui);
+            self.viewer_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -3745,6 +3755,7 @@ impl Window {
             || self.polls.dialog_open()
             || self.stickers.dialog_open()
             || self.emojis.dialog_open()
+            || self.viewer.open()
             || self.opened_link.open()
     }
 
@@ -4462,7 +4473,7 @@ impl Window {
             }
         }
         let (less_motion, previews) = (self.less_motion(), &self.previews);
-        self.moving.go_on(ctx, less_motion, |file| match previews.get(file) {
+        self.moving.go_on(ctx, less_motion, self.viewer.file(), |file| match previews.get(file) {
             Some(Preview::Shown(texture)) => Some(texture.clone()),
             _ => None,
         });
@@ -4918,6 +4929,7 @@ impl Window {
                 self.actions.push(Action::Room(Command::LoadOlder { room: room.to_owned(), range, oldest }));
             }
             Some(MessageAction::Play(chip)) => self.play(&chip),
+            Some(MessageAction::View(file)) => self.view_in(room, file),
             Some(MessageAction::Move(file)) => self.play_or_pause(file),
             Some(MessageAction::Save(chip)) => {
                 self.actions.push(Action::Room(Command::Save { file: chip.file, size: chip.size, name: chip.name, to: None }));
@@ -5630,7 +5642,14 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
         if let Some(texture) = look.previews.get(&chip.file) {
             let size = texture.resolution_vec2();
             let scale = (PREVIEW_WIDTH.min(ui.available_width()) / size.x).min(1.0);
-            let image = ui.with_layout(layout, |ui| ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone())));
+            let image = ui.with_layout(layout, |ui| {
+                let image = egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone());
+                // The View button below is for the keyboard.
+                ui.add(if viewer::viewable(chip) { image.sense(Sense::CLICK) } else { image })
+            });
+            if image.inner.clicked() {
+                action = Some(MessageAction::View(chip.file));
+            }
             if look.moving.contains_key(&chip.file) && ui.is_rect_visible(image.inner.rect) {
                 moving::drawn(ui, chip.file);
             }
@@ -5640,9 +5659,9 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
             + 40.0
             + look.voice.width(ui, chip)
             + moving::width(ui, look.moving, chip)
+            + viewer::width(ui, chip)
             < ui.available_width();
-        let row = if side_by_side { layout } else { Layout::top_down(if right { Align::Max } else { Align::Min }) };
-        ui.with_layout(row, |ui| {
+        let file_row = |ui: &mut Ui| {
             // A file an import could not capture has no bytes to save (T350e).
             if chip.file == [0; 16] {
                 ui.weak(format!("{} (not archived)", chip.name));
@@ -5654,6 +5673,9 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
             if moving::button(ui, look.moving, chip) {
                 action = Some(MessageAction::Move(chip.file));
             }
+            if viewer::button(ui, focus_to, chip) {
+                action = Some(MessageAction::View(chip.file));
+            }
             if ui.add(small(ui, format!("Save {}", chip.name))).clicked() {
                 action = Some(MessageAction::Save(chip.clone()));
             }
@@ -5661,7 +5683,12 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
             if let Some(at) = look.voice.at(chip) {
                 ui.label(at);
             }
-        });
+        };
+        if side_by_side {
+            under(ui, layout, file_row);
+        } else {
+            ui.with_layout(Layout::top_down(if right { Align::Max } else { Align::Min }), file_row);
+        }
     }
     // Who reacted with what, under the message (T341b): one chip per reaction, highlighted when it includes you; a
     // click adds yours or takes it back.
@@ -5893,9 +5920,13 @@ enum Preview {
 /// Whether a file is an image worth a preview (T333): a PNG, JPEG, GIF or WebP name, not over `MAX_PREVIEW_BYTES`, and
 /// not a file an import could not capture.
 pub fn previewable(chip: &FileChip) -> bool {
-    let name = chip.name.to_ascii_lowercase();
-    let image = [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|ext| name.ends_with(ext));
-    image && chip.size > 0 && chip.size <= crewcraft_ui_model::MAX_PREVIEW_BYTES && chip.file != [0; 16]
+    is_picture(&chip.name) && chip.size > 0 && chip.size <= crewcraft_ui_model::MAX_PREVIEW_BYTES && chip.file != [0; 16]
+}
+
+/// Whether a file of this name is an image that can be shown.
+fn is_picture(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|ext| name.ends_with(ext))
 }
 
 /// Decode an image for a preview (T333), within limits (8192 pixels a side, 256 MiB while decoding), scaled down to

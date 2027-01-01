@@ -61,7 +61,15 @@ again when the server restarts.
 room is checked on every request, and a file on a redacted message, or in a room the person has left, is not found.
 The client writes what it downloads to a file the person chose, or, for an inline image preview, keeps it in memory
 up to a size cap. A preview that moves plays for 30 seconds, one frame decoded at a time; a picture of more than a million
-pixels a frame, and what goes beyond 64 MB of such files, shows its first frame only (T640). CrewCraft opens nothing a server sends by itself; the person can, once it is saved (T514):
+pixels a frame, and what goes beyond 64 MB of such files, shows its first frame only (T640).
+
+**View** (T644), and a click on a picture under its message, shows the picture as large as the window: up to 32 MiB, also one
+that is too large for a preview (8 MiB). The app fetches it again for that, as it keeps only the small one, and keeps at most
+4096 pixels a side of it in memory until it is closed. Zoom in and Zoom out, the wheel with Ctrl or two fingers bring it
+closer; the arrow keys, the wheel, the mouse or a finger move it. Previous and Next go round the pictures of the room's loaded
+messages, or of the files that the Files area lists. What is no picture after all says so and can still be saved.
+
+CrewCraft opens nothing a server sends by itself; the person can, once it is saved (T514):
 
 - **Open and Show in folder** follow a save on a computer, and stay in the Ctrl+K box. Open hands the file to the program
   the system has for it. It is offered only for documents, pictures, sound and video that hold no program: not for

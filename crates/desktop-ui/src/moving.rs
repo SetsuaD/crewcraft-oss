@@ -14,7 +14,7 @@ use egui::{Id, Ui};
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::{AnimationDecoder, Frame, Frames, ImageDecoder, ImageFormat, Limits};
 
-use crate::{FileChip, Window, scaled_down, small, text_width};
+use crate::{FileChip, Window, drawable, scaled_down, small, text_width};
 
 /// How long a picture plays before it waits to be asked again.
 const RUN_SECONDS: f64 = 30.0;
@@ -83,11 +83,12 @@ fn frames(bytes: &Arc<[u8]>) -> Option<Frames<'static>> {
     }
 }
 
-/// A frame as it is drawn, and for how many seconds.
-fn ready(frame: Frame) -> (egui::ColorImage, f64) {
+/// A frame as it is drawn, and for how many seconds. In `full` size where the picture is looked at (T644).
+fn ready(frame: Frame, full: bool) -> (egui::ColorImage, f64) {
     let (top, bottom) = frame.delay().numer_denom_ms();
     let wait = f64::from(top) / f64::from(bottom.max(1)) / 1000.0;
-    (scaled_down(frame.into_buffer().into()), if wait < SHORTEST_WAIT { USUAL_WAIT } else { wait })
+    let image = frame.into_buffer().into();
+    (if full { drawable(image) } else { scaled_down(image) }, if wait < SHORTEST_WAIT { USUAL_WAIT } else { wait })
 }
 
 impl Clip {
@@ -95,14 +96,14 @@ impl Clip {
     fn new(bytes: &[u8]) -> Option<Self> {
         let bytes: Arc<[u8]> = bytes.into();
         let mut frames = frames(&bytes)?;
-        let (_, wait) = ready(frames.next()?.ok()?);
-        let coming = ready(frames.next()?.ok()?);
+        let (_, wait) = ready(frames.next()?.ok()?, false);
+        let coming = ready(frames.next()?.ok()?, false);
         Some(Self { bytes, frames, coming, wait, until: None, shown: 0, chosen: None, ran: 0.0 })
     }
 
     /// The picture to show now, and what comes after it: the first frame again after the last one, or after one that
     /// cannot be read. `None` when there is nothing more to show.
-    fn advance(&mut self) -> Option<egui::ColorImage> {
+    fn advance(&mut self, full: bool) -> Option<egui::ColorImage> {
         let next = match self.frames.next() {
             Some(Ok(frame)) => Some(frame),
             _ => {
@@ -110,7 +111,7 @@ impl Clip {
                 self.frames.next()?.ok()
             }
         };
-        let (image, wait) = std::mem::replace(&mut self.coming, ready(next?));
+        let (image, wait) = std::mem::replace(&mut self.coming, ready(next?, full));
         self.wait = wait;
         self.shown += 1;
         Some(image)
@@ -147,8 +148,14 @@ impl Moving {
     }
 
     /// Put the next frame into the texture of each picture that was on the screen, plays, and has shown the last frame long
-    /// enough. A late one goes on with its next frame: nothing is skipped to catch up.
-    pub(crate) fn go_on(&mut self, ctx: &egui::Context, less_motion: bool, mut texture: impl FnMut(&[u8; 16]) -> Option<egui::TextureHandle>) {
+    /// enough. A late one goes on with its next frame: nothing is skipped to catch up. `viewed` is looked at in full.
+    pub(crate) fn go_on(
+        &mut self,
+        ctx: &egui::Context,
+        less_motion: bool,
+        viewed: Option<[u8; 16]>,
+        mut texture: impl FnMut(&[u8; 16]) -> Option<egui::TextureHandle>,
+    ) {
         let drawn = ctx.data_mut(|data| data.remove_temp::<BTreeSet<[u8; 16]>>(seen())).unwrap_or_default();
         let now = ctx.input(|input| input.time);
         let mut soonest = f64::INFINITY;
@@ -159,7 +166,7 @@ impl Moving {
             }
             let mut until = *clip.until.get_or_insert(now + clip.wait);
             if now >= until {
-                let (Some(mut texture), Some(image)) = (texture(file), clip.advance()) else { return false };
+                let (Some(mut texture), Some(image)) = (texture(file), clip.advance(viewed == Some(*file))) else { return false };
                 texture.set(image, egui::TextureOptions::LINEAR);
                 clip.ran += clip.wait;
                 until = now + clip.wait;
@@ -234,7 +241,7 @@ mod tests {
         assert!((clip.wait - 0.5).abs() < 0.001);
         let mut seen = Vec::new();
         for _ in 0..4 {
-            let image = clip.advance().unwrap();
+            let image = clip.advance(false).unwrap();
             assert_eq!(image.resolution(), [320, 240], "as large as the picture that stands there");
             seen.push((image.pixels()[0].to_array().iter().position(|part| *part == 255).unwrap(), (clip.wait * 1000.0).round() as u32));
         }
@@ -295,7 +302,7 @@ mod tests {
         for (name, bytes) in [("webp", webp()), ("png", png())] {
             let mut clip = Clip::new(&bytes).unwrap_or_else(|| panic!("{name}"));
             assert!((clip.wait - 0.2).abs() < 0.001, "{name}");
-            let colors: Vec<_> = (0..3).map(|_| clip.advance().unwrap().pixels()[0].to_array()).collect();
+            let colors: Vec<_> = (0..3).map(|_| clip.advance(false).unwrap().pixels()[0].to_array()).collect();
             assert_eq!(colors, [BLUE, RED, BLUE], "{name}");
         }
         assert!(Clip::new(&still(RED, ImageFormat::Png)).is_none() && Clip::new(&still(RED, ImageFormat::WebP)).is_none());

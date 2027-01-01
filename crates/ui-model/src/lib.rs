@@ -217,7 +217,8 @@ pub enum Command {
     Forward { from: String, cursor: u64, to: String },
     /// List the files in the person's rooms (task T331b).
     ListFiles,
-    /// Fetch an image file's bytes to show it under its message (task T333); at most `MAX_PREVIEW_BYTES`.
+    /// Fetch an image file's bytes to show it: under its message (task T333), which is asked for up to `MAX_PREVIEW_BYTES`, or
+    /// as large as the window (task T644); at most `MAX_VIEW_BYTES`.
     Preview { file: [u8; 16], size: u64 },
     /// Give up the `Transfer` with this `id` (task T528).
     StopTransfer { transfer: u64 },
@@ -387,3 +388,6 @@ pub struct Transfer {
 
 /// The largest image file shown as a preview (task T333): 8 MiB. Larger images stay file chips.
 pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The largest image file that is fetched to be looked at in full (task T644): 32 MiB, more than a phone's photo has.
+pub const MAX_VIEW_BYTES: u64 = 32 * 1024 * 1024;

@@ -11,7 +11,7 @@ use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::Ask as LibraryAsk;
 use egui::{Button, Key, RichText, Role, ScrollArea, Ui, WidgetInfo, vec2};
 
-use crate::{Action, MAX_SEARCH_BYTES, TOUCH_TARGET, Window, author_text, live_label, short_size, shown_time};
+use crate::{Action, FileChip, MAX_SEARCH_BYTES, TOUCH_TARGET, Window, author_text, live_label, short_size, shown_time, viewer};
 
 #[derive(Default)]
 pub(crate) struct FilesPage {
@@ -40,6 +40,8 @@ pub(crate) struct FilesPage {
 /// What a person does with a file of the list.
 enum Pick {
     Save(usize),
+    /// Look at this picture (T644).
+    View([u8; 16]),
     Show(usize),
 }
 
@@ -152,6 +154,10 @@ impl Window {
                     self.actions.push(Action::Room(Command::Save { file, size, name, to: None }));
                 }
             }
+            Some(Pick::View(file)) => {
+                let rows: Vec<Row> = (0..self.files_page.count()).filter_map(|index| self.file_row(index)).collect();
+                self.look_at(rows.into_iter().map(|Row { file, size, name, .. }| FileChip { file, size, name }), file);
+            }
             Some(Pick::Show(index)) if self.files_page.libraries => {
                 if let Some(FoundDocument { room, path, entry }) = self.files_page.documents.get(index).cloned() {
                     self.show_in_library(&room, path.last().map_or(TOP, |(folder, _)| *folder), entry.entry);
@@ -253,6 +259,7 @@ impl Window {
         live_label(ui, "crewcraft-files-says", RichText::new(says));
         let again = page.failed.is_some() && ui.add(Button::new("Try again").min_size(vec2(0.0, TOUCH_TARGET))).clicked();
         let focus = self.files_page.focus.take();
+        let mut focus_to = self.focus_to.take();
         let mut older = None;
         ScrollArea::vertical().id_salt("crewcraft-files-page").auto_shrink(false).show(ui, |ui| {
             for (index, row) in (0..self.files_page.count()).filter_map(|index| Some((index, self.file_row(index)?))) {
@@ -264,6 +271,10 @@ impl Window {
                     ("Show message", format!("Show message with {}", row.name))
                 };
                 let buttons = |ui: &mut Ui| {
+                    let chip = FileChip { file: row.file, size: row.size, name: row.name.clone() };
+                    if viewer::button(ui, &mut focus_to, &chip) {
+                        *pick = Some(Pick::View(row.file));
+                    }
                     for (says, named, what) in [("Save", format!("Save {}", row.name), Pick::Save(index)), (show, show_named, Pick::Show(index))] {
                         let button = ui.button(says);
                         button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &named));
@@ -311,6 +322,7 @@ impl Window {
                 page.ask.after = page.files.last().map(|file| file.place.clone());
             }
         }
+        self.focus_to = focus_to;
         if older.is_some() || again {
             self.files_page.failed = None;
             self.ask_files();
