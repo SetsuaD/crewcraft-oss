@@ -1,0 +1,38 @@
+{
+  "id": "T550-open-in-file-manager",
+  "title": "Open a library in the computer's file manager, from the app",
+  "crate": "crewcraft",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/file_manager.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/library_tree.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/dav/src/lib.rs",
+    "crates/dav/src/paths.rs",
+    "crates/dav/src/peer.rs",
+    "crates/dav/src/server.rs",
+    "crates/dav/tests/t548_dav_server.rs",
+    "crates/desktop-ui/src/library_page.rs",
+    "crates/desktop-ui/tests/t550_open_folder.rs",
+    "crates/ui-model/src/library.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t550_open_folder.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t550_open_folder",
+  "depends_on": [
+    "T549-library-tree"
+  ],
+  "spec": "A library's page in the app has \"Open in file manager\": it opens the folder that is shown there, with the libraries of all rooms beside it, in the computer's own file manager (REQUIREMENTS 2.14, other tools). They stay until \"Take them out\", signing out, the end of the session or of the app, over a lost connection too, and nothing of them is left after that. What programs ask for is done by the app's one session between messages and calls. On Linux and macOS, which show the address to other accounts, only programs of the same person are served. Not on phones, and not for an archived room.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/file_manager.rs",
+    "apps/crewcraft/src/library_tree.rs",
+    "crates/dav/src/peer.rs",
+    "docs/FILES.md"
+  ]
+}

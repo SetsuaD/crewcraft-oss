@@ -1,0 +1,53 @@
+{
+  "id": "T566-meeting-roles",
+  "title": "Who will present in a meeting, chosen before it begins",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t566_meeting_roles_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/call_roles.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/meeting_roles.rs",
+    "crates/desktop-ui/tests/t566_meeting_roles_window.rs",
+    "crates/proto/src/call_roles.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/call_roles.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/meeting_roles.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/server-core/src/op.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t566_meeting_roles.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t566_meeting_roles",
+  "depends_on": [
+    "T558-meeting-notes",
+    "T565-call-roles"
+  ],
+  "spec": "Before anybody has joined a meeting, whoever called it and the admins of its room leave speaking, showing a camera and sharing a screen each to everybody or to presenters, whom they pick from the people of the room (REQUIREMENTS 2.5, docs/MEETINGS.md). Everybody else in the room reads it. Request 122 reads and changes the roles, one act of T565 at a time, so that two people who choose at once do not undo each other, and frame 193 answers with them and with whether the person may change them; both only with more::MEETING_ROLES. The choice is in the journal as a meeting record. Every call of the meeting begins with the roles, a guest meeting's too, and so does a call that was open already when the first person joins it through the meeting, unless roles were chosen in it. In a call of a meeting for which something was left to presenters, nobody leads for having started it. In the app a page of the calendar shows and changes the roles, by keyboard too; the command line does it with meeting roles.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/meeting_roles.rs",
+    "crates/server-core/src/call_roles.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/desktop-ui/src/meeting_roles.rs"
+  ]
+}

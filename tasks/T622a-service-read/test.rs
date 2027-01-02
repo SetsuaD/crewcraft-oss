@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use crewcraft_proto::frame::{Decoder, encode};
+use crewcraft_proto::reports::Handle;
 use crewcraft_proto::request::{Request, Response, decode_response, encode_request};
 use crewcraft_proto::service_post::decode_posted;
 use crewcraft_proto::service_read::{MAX_ROWS, ReadPage, Row, decode_page};
@@ -146,6 +147,23 @@ fn a_service_reads_what_is_written_from_the_moment_it_is_allowed_and_every_chang
 
     f.restart();
     assert_eq!(f.read(BILLING, next), (last, page));
+}
+
+#[test]
+fn a_service_hears_what_a_moderator_deletes() {
+    let mut f = Fixture::new("moderated");
+    f.allow(BILLING, true);
+    let rude = f.post(ANA, "rude");
+    let now = f.tick();
+    f.server.report(&f.room, BO, rude, "", now).unwrap();
+    let seen = f.read(BILLING, 0).0;
+    let number = f.server.handle_reports(BO, None).unwrap().listed[0].number;
+    f.server.handle_reports(BO, Some((Handle::Delete, number))).unwrap();
+    for _ in 0..2 {
+        let row = f.read(BILLING, seen).1.rows.remove(0);
+        assert_eq!((row.message, row.deleted, row.text.as_str()), (rude, true, ""));
+        f.restart();
+    }
 }
 
 #[test]
@@ -316,7 +334,8 @@ fn only_a_services_connection_may_ask_and_the_answers_are_these() {
     assert_eq!(code(f.ask(service(), &ask)), E_NOT_ALLOWED);
     f.allow(BILLING, true);
     let line = f.post(ANA, "2h");
-    for request in [read(0, &f), reply(line, "Billed", &f)] {
+    let direct = Request::ServiceDirect { person: ANA.into(), key: "k".into(), text: "Hello".into() };
+    for request in [read(0, &f), reply(line, "Billed", &f), Request::ServiceRooms { after: String::new() }, direct] {
         assert_eq!(code(f.ask(Connection::new(ANA), &request)), E_NOT_ALLOWED, "a person's connection, the room's owner's included");
     }
     let ask = read(0, &f);

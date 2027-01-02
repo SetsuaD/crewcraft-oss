@@ -22,9 +22,10 @@ use crewcraft_accounts::throttle::Throttle;
 use crewcraft_accounts::totp_guard::SKEW_STEPS;
 use crewcraft_server_core::account_journal::AppendError;
 use crewcraft_server_core::account_store::{AccountStore, Activation, AppendLog, FirstDevice, ServiceEnrollment, StoreError};
+use crewcraft_server_core::joining::JoinRefusal;
 use crewcraft_totp::Totp;
 
-use crate::{ActivationRecord, CommitFailure, Preview, ServicePreview, ServiceRecord, Services, random_totp_secret};
+use crate::{ActivationRecord, CommitFailure, ExternalBinding, Preview, ServicePreview, ServiceRecord, Services, random_totp_secret};
 
 /// The clock, the random source and the password hasher the handler uses.
 pub trait Environment {
@@ -62,12 +63,17 @@ pub struct StoreServices<L: AppendLog, E: Environment> {
     env: E,
     /// Told of each service device that is enrolled (`on_service_enrolled`).
     service_enrolled: Option<ServiceEnrolled>,
+    /// Told of each person who joined with the link (`on_person_joined`), and the key of the one who is joining.
+    person_joined: Option<PersonJoined>,
+    joining: Option<[u8; 32]>,
     /// Wrong passwords and codes per person. Taken after the account lock, as sign-in does.
     throttle: Arc<Mutex<Throttle>>,
 }
 
 /// The service's name, its new device's number, and when.
 type ServiceEnrolled = Box<dyn Fn(&str, u64, u64) + Send>;
+/// The person's address, and when.
+type PersonJoined = Box<dyn Fn(&str, u64) + Send>;
 
 impl<L: AppendLog, E: Environment> std::fmt::Debug for StoreServices<L, E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -83,13 +89,20 @@ impl<L: AppendLog, E: Environment> StoreServices<L, E> {
 
     /// Use a store that the sign-in path and admission also hold.
     pub fn new_shared(store: Arc<Mutex<AccountStore<L>>>, env: E) -> Self {
-        Self { store, env, service_enrolled: None, throttle: Arc::default() }
+        Self { store, env, service_enrolled: None, person_joined: None, joining: None, throttle: Arc::default() }
     }
 
     /// Call `told` with the service's name, the device's number and the time, after each service device is durably
     /// enrolled (task T620k: the server's audit log). The account store is not locked during the call.
     pub fn on_service_enrolled(mut self, told: impl Fn(&str, u64, u64) + Send + 'static) -> Self {
         self.service_enrolled = Some(Box::new(told));
+        self
+    }
+
+    /// Call `told` with the address of each person who made their account with the joining link, once it is durable (task
+    /// T637: the server's audit log). The account store is not locked during the call.
+    pub fn on_person_joined(mut self, told: impl Fn(&str, u64) + Send + 'static) -> Self {
+        self.person_joined = Some(Box::new(told));
         self
     }
 
@@ -183,6 +196,17 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
         store.preview_activation(bootstrap_pub, now_ms).ok().map(|(email, next_device_id)| Preview { email, next_device_id })
     }
 
+    fn joins(&self, bootstrap_pub: &[u8; 32], now_ms: u64) -> bool {
+        self.store.lock().is_ok_and(|store| store.joins(bootstrap_pub, now_ms))
+    }
+
+    fn join(&mut self, link: &[u8; 32], place: [u8; 32], email: &str, identity: &ExternalBinding, now_ms: u64) -> Result<(), JoinRefusal> {
+        let mut store = self.store.lock().map_err(|_| JoinRefusal::Store(StoreError::Poisoned))?;
+        store.join(link, place, email, (&identity.issuer, &identity.subject), now_ms)?;
+        self.joining = Some(place);
+        Ok(())
+    }
+
     fn has_person(&self, email: &str) -> bool {
         // A poisoned mutex fails closed: the person is treated as existing, so nothing new is staged.
         self.store.lock().map_or(true, |store| store.person(email).is_some())
@@ -266,6 +290,12 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
             // Wrong tries at the password and authenticator that a reset did away with do not count against the new
             // ones (task T468). The store is locked first and then the throttle, as at sign-in.
             throttle.reset(&record.email);
+        }
+        drop(store);
+        if self.joining == Some(record.bootstrap_pub)
+            && let Some(told) = &self.person_joined
+        {
+            told(&record.email, now_ms);
         }
         Ok(device)
     }

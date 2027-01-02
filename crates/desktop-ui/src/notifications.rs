@@ -40,10 +40,12 @@ use crewcraft_ui_model::Command;
 use egui::Ui;
 
 use crate::text::html_to_text;
-use crate::{Action, PhonePane, Screen, Window};
+use crate::{Action, PhonePane, Screen, Window, author_text, message_text};
 
 /// The most characters of a message a notification carries.
 const MAX_BODY_CHARS: usize = 120;
+/// The most of a message that a screen reader is given as it comes; all of it is there to be read.
+const MAX_HEARD: usize = 400;
 
 /// How long until an urgent message is told again, in seconds, and how often it is told again (T441).
 const URGENT_EVERY: f64 = 120.0;
@@ -159,20 +161,42 @@ fn brief(text: &str) -> String {
 
 impl Window {
     /// Whether `room` is in front of the person: its conversation is what the window drew last, and the window has
-    /// the keyboard. A room that is selected behind the calendar, a search or the narrow layout's room list is not.
-    fn in_front(&self, room: &str) -> bool {
-        self.watch.focused && self.conversation_drawn && self.rooms.selected() == Some(room)
+    /// the keyboard. A room that is selected behind the calendar, a search or the narrow layout's room list is not. Or it has
+    /// a window of its own (T634), and that has the keyboard.
+    pub(crate) fn in_front(&self, room: &str) -> bool {
+        (self.watch.focused && self.conversation_drawn && self.rooms.selected() == Some(room))
+            || self.chat_windows.in_front().is_some_and(|(of, _)| of == room)
     }
 
     /// Tell the app what the person reads as it arrives: the room in front of them, at its end, up to the newest message
     /// that was drawn there (T484). Only a server that says who is there makes the app learn whether anybody is.
     pub(crate) fn say_looking(&mut self) {
-        let room = self.rooms.selected().filter(|room| self.status.offered && self.at_end && self.in_front(room));
+        let here = self.rooms.selected().filter(|room| self.at_end && self.in_front(room));
+        let room = match self.chat_windows.in_front() {
+            Some((room, at_end)) => at_end.then_some(room),
+            None => here,
+        };
+        let room = room.filter(|_| self.status.offered);
         let at = room.and_then(|room| Some((room.to_owned(), self.message_cursors(room).last().copied()?)));
         if self.looking != at {
             self.looking.clone_from(&at);
             self.actions.push(Action::Room(Command::Looking { at }));
         }
+    }
+
+    /// A message came into the conversation in front of the person: who sees it reads it, who listens is told (T592).
+    pub(crate) fn hear_newest(&mut self, room: &str, line: &Line) {
+        let known = self.watch.newest.get(room).is_some_and(|told| *told >= line.cursor);
+        if known || !self.in_front(room) {
+            return;
+        }
+        if line.author.eq_ignore_ascii_case(&self.email) {
+            return self.hear_in(room, "Sent.".to_owned());
+        }
+        let text = message_text(&line.html);
+        let start: String = text.chars().take(MAX_HEARD).collect();
+        let more = if start.len() < text.len() { "..." } else { "" };
+        self.hear_in(room, format!("{}: {start}{more}", author_text(&line.author)));
     }
 
     /// `line` is the newest message of `room` and arrived since the person signed in: ask for a notification when
@@ -249,9 +273,9 @@ impl Window {
         // A direct message is titled with the person who wrote, so the words stand alone.
         let body = match (text.is_empty(), title.eq_ignore_ascii_case(&line.author)) {
             (true, true) => "New message.".to_owned(),
-            (true, false) => format!("{} sent a message.", line.author),
+            (true, false) => format!("{} sent a message.", author_text(&line.author)),
             (false, true) => text,
-            (false, false) => format!("{}: {text}", line.author),
+            (false, false) => format!("{}: {text}", author_text(&line.author)),
         };
         let body = match self.marks.messages.get(room).and_then(|marks| marks.get(&line.cursor)) {
             Some(Importance::Urgent) => format!("Urgent. {body}"),
@@ -345,16 +369,15 @@ impl Window {
         }
         self.show(room, line);
         self.watch.want(Attention::Urgent);
-        self.announce(format!("Urgent message from {} in {}", line.author, self.label(room)));
+        self.announce(format!("Urgent message from {} in {}", author_text(&line.author), self.label(room)));
     }
 
     /// Tell the urgent messages again whose time has come (T441).
-    fn ring_again(&mut self, ui: &Ui) {
+    fn ring_again(&mut self, context: &egui::Context, now: f64) {
         if self.held_back().is_some() {
             self.watch.ringing.values_mut().for_each(|ringing| (ringing.held, ringing.next) = (true, None));
             return;
         }
-        let now = ui.input(|input| input.time);
         let mut due = Vec::new();
         for (room, ringing) in &mut self.watch.ringing {
             let next = *ringing.next.get_or_insert(if std::mem::take(&mut ringing.held) { now } else { now + URGENT_EVERY });
@@ -363,7 +386,7 @@ impl Window {
                 ringing.next = Some(now + URGENT_EVERY);
                 due.push((room.clone(), ringing.line.clone(), ringing.left == 0));
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(1.0)));
+            context.request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(1.0)));
         }
         for (room, line, last) in due {
             self.tell_urgent(&room, &line);
@@ -397,8 +420,10 @@ impl Window {
     /// Each frame: whether the window has the keyboard. While it has, the room whose conversation is drawn is in
     /// front of the person, and a notification that is up for it goes.
     pub(crate) fn watch_focus(&mut self, ui: &Ui) {
-        self.watch.focused = ui.input(|input| input.focused);
-        if let Some(room) = self.rooms.selected().filter(|room| self.in_front(room)).map(str::to_owned) {
+        let (focused, now) = ui.input(|input| (input.focused, input.time));
+        self.watch.focused = focused;
+        let rooms = self.rooms.selected().into_iter().chain(self.chat_windows.rooms());
+        for room in rooms.filter(|room| self.in_front(room)).map(str::to_owned).collect::<Vec<_>>() {
             self.watch.take_down(&room);
         }
         if self.reports_in_front() {
@@ -407,12 +432,35 @@ impl Window {
         if let Some(room) = self.lobby_in_front() {
             self.no_guest(&room);
         }
-        self.ring_again(ui);
+        self.ask_attention(ui.ctx(), now);
+    }
+
+    /// The window is not to be seen now (minimized, or behind another one), so the person looks at nothing in it. The
+    /// next drawn frame says otherwise.
+    pub fn out_of_sight(&mut self) {
+        self.watch.focused = false;
+    }
+
+    /// In place of `ui` while the window is out of sight, since it is not drawn then: what is due all the same. `now` is
+    /// the time by egui's clock, which stands still meanwhile.
+    pub fn undrawn(&mut self, context: &egui::Context, now: f64) {
+        if self.screen() == Screen::Chat && !self.must_update() {
+            self.rings_end(context, now);
+            self.ask_attention(context, now);
+            self.watch_recording();
+            self.chat_windows.undrawn();
+            self.say_looking();
+        }
+    }
+
+    /// Tell again what is told more than once, and ask for the person's attention with what is new.
+    fn ask_attention(&mut self, context: &egui::Context, now: f64) {
+        self.ring_again(context, now);
         // The taskbar or dock (T349). News that came while the window has the keyboard asks for nothing.
         let quiet = self.held_back();
         if let Some(left) = quiet {
             // What it changes when it ends: an urgent message is told, and the button says so.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(left));
+            context.request_repaint_after(std::time::Duration::from_millis(left));
         }
         let wanted = self.watch.wanted.take().filter(|_| quiet.is_none());
         if !cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) {
@@ -430,7 +478,7 @@ impl Window {
             })
         };
         if let Some(ask) = ask {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(ask));
+            context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(ask));
         }
     }
 

@@ -1,0 +1,34 @@
+{
+  "id": "T584-device-contrast-motion",
+  "title": "High contrast and less motion as the device is set",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/device_look.rs",
+    "apps/crewcraft/src/device_text.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/tests/t421_ios_window.rs",
+    "crates/desktop-ui/src/appearance.rs",
+    "crates/desktop-ui/src/colors.rs",
+    "crates/desktop-ui/tests/t583_device_text_size.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t584_device_contrast_motion.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t584_device_contrast_motion",
+  "depends_on": [
+    "T583-device-text-size"
+  ],
+  "spec": "On a phone, Windows or macOS set to high contrast the window has the built-in high contrast theme, also instead of the organization's theme, until the person chooses a theme in the Display dialog; the dialog says that it is so because the device is set to it. Nothing is kept in my-colors.toml for it. Where the device is set to less motion (Android: Remove animations; Windows: Animation effects off) nothing fades or glides in the window. A change shows without a restart: on phones at the next look, on a computer when the app's window gets or loses the focus. Android's contrast exists from version 14 and counts at its highest step. Linux desktops are not asked.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/appearance.rs",
+    "crates/desktop-ui/src/colors.rs",
+    "apps/crewcraft/src/device_look.rs"
+  ]
+}

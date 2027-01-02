@@ -1,0 +1,44 @@
+{
+  "id": "T541-room-libraries",
+  "title": "A library in every room: folders, versions and a bin",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/later.rs",
+    "apps/crewcraft-server/tests/t541_library_commands.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/library_commands.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "crates/client-core/src/client.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/library.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/library.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/unposted.rs",
+    "docs/FILES.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "crates/server-core/tests/t541_libraries.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t541_libraries",
+  "depends_on": [
+    "T533-teams"
+  ],
+  "spec": "Every room has a library of folders and documents (REQUIREMENTS 2.14); that of the notes room is the person's own files. Whoever is in the room reads it, whoever may start a post there changes it. A name is a file name, unique in its folder whatever the case; folders go 10 deep and never into themselves; a room has 10,000 entries at most. A document is made from the person's own upload to the room, taken as it is, or from a copy of any file they can read; a new version the same way, refused when the version it was made from is not the newest any more; the newest 50 are kept. An entry can be renamed, moved, deleted with all that is in it, and restored for 30 days: where it was, or at the top, under a free name. After that it is gone with its records and its bytes. A library's file is on no message, no message can take it, and it is not removed as one that nothing carries. It is the same after a restart. With `more::LIBRARIES`: requests 104 (a page of a folder or the bin), 105 (versions) and 106 (change), frames 178 and 179, journal records 76 and 77. On the command line: `library`.",
+  "status": "done",
+  "context": [
+    "docs/FILES.md",
+    "crates/server-core/src/forward.rs",
+    "crates/server-core/src/unposted.rs"
+  ]
+}

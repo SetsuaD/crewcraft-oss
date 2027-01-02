@@ -4,7 +4,7 @@
 //!
 //! Owns: `ServiceReads`: which rooms each service may read, since when, and the messages of those rooms from then on
 //! (rebuilt from the journal on every start); the replay of its own record (`replay`, called by `DurableServer::open`);
-//! `DurableServer::{let_service_read, service_reads, service_read, service_reply}`. Calls `service_post` (the key).
+//! `DurableServer::{let_service_read, service_rooms, service_rooms_page, service_read, service_reply}`. Calls `service_post` (the key).
 //! Called by `connection`, for a service account's connection only, and by the operator's commands.
 //!
 //! Being in a room lets a service post there and nothing else. Reading is allowed apart, by an owner of the room, and
@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crewcraft_proto::service_post::valid_key;
 use crewcraft_proto::service_read::{MAX_ROW_BYTES, MAX_ROWS, ReadPage, Row};
+use crewcraft_proto::service_rooms::{MAX_ROOMS, OwnRoom, RoomsPage};
 
-use crate::durable::{AttachError, DurableError, DurableServer, Quoting};
+use crate::durable::{AttachError, DurableError, DurableServer, Making};
 use crate::op::Op;
 use crate::room::{Role, RoomError};
 use crate::room_service::{RoomService, ServiceError};
@@ -56,6 +57,12 @@ impl History {
         self.changes.insert(row.changed, row.message);
         self.rows.insert(row.message, row);
     }
+
+    fn forget(&mut self, message: u64) {
+        if let Some(before) = self.rows.remove(&message) {
+            self.changes.remove(&before.changed);
+        }
+    }
 }
 
 /// Whether reading that began at `from` still holds: the service is in the room and has been since before.
@@ -64,6 +71,19 @@ fn holds(room: &RoomService, address: &str, from: u64) -> bool {
 }
 
 impl ServiceReads {
+    /// The message at `target` of `slug` is taken out of the server (task T577). A service reads that it is deleted when the
+    /// room got an event for it, at `changed`; an older one is not there any more for a service that asks.
+    pub(crate) fn take_out(&mut self, slug: &str, target: u64, changed: Option<u64>) {
+        let Some(history) = self.rooms.get_mut(slug) else { return };
+        match (history.rows.get(&target), changed) {
+            (Some(row), Some(changed)) => {
+                let row = Row { changed, deleted: true, files: false, text: String::new(), ..row.clone() };
+                history.put(row);
+            }
+            _ => history.forget(target),
+        }
+    }
+
     /// Where `address`'s reading of `slug` began, while it may read there.
     fn from(&self, server: &Server, slug: &str, address: &str) -> Option<u64> {
         let from = *self.allowed.get(slug)?.get(address)?;
@@ -105,7 +125,8 @@ impl ServiceReads {
         | Op::Quote { slug, .. }
         | Op::Forward { slug, .. }
         | Op::Edit { slug, .. }
-        | Op::Delete { slug, .. }) = op
+        | Op::Delete { slug, .. }
+        | Op::DeleteReported { slug, .. }) = op
         else {
             return;
         };
@@ -140,7 +161,7 @@ impl ServiceReads {
                 let revision = row.revision.saturating_add(1);
                 Row { changed: at, revision, edited_ms: Some((*now_ms).max(1)), text: text.trim().to_owned(), ..row.clone() }
             }
-            Op::Delete { target, .. } => {
+            Op::Delete { target, .. } | Op::DeleteReported { target, .. } => {
                 let Some(row) = history.rows.get(target) else { return };
                 Row { changed: at, deleted: true, files: false, text: String::new(), ..row.clone() }
             }
@@ -182,6 +203,12 @@ fn apply(server: &mut Server, reads: &mut ServiceReads, slug: &str, owner: &str,
     Ok(())
 }
 
+/// Let the service at `address` read the direct message `slug`, just made, as its person `owner` (task T552). It has no
+/// record of its own: the direct message's says it, so there never is one the service cannot read.
+pub(crate) fn begin(server: &mut Server, reads: &mut ServiceReads, slug: &str, owner: &str, address: &str) -> Result<(), ServerError> {
+    apply(server, reads, slug, owner, address, true)
+}
+
 /// Why a service was not let in to read, or its reading not ended. Nothing changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetReadError {
@@ -215,6 +242,8 @@ pub enum ReadError {
 pub struct ServiceRoom {
     pub slug: String,
     pub reads: bool,
+    /// It may post there, and not only suggest messages (task T555).
+    pub posts: bool,
 }
 
 impl DurableServer {
@@ -240,10 +269,29 @@ impl DurableServer {
         Ok(true)
     }
 
-    /// The rooms the service at `address` is in, by short name, and which of them it may read.
+    /// The rooms the service at `address` is in, by short name, and in which of them it may read and post.
     pub fn service_rooms(&self, address: &str) -> Vec<ServiceRoom> {
         let rooms = self.server.rooms_of(address).into_iter();
-        rooms.map(|room| ServiceRoom { reads: self.service_reads.from(&self.server, &room.slug, address).is_some(), slug: room.slug }).collect()
+        rooms
+            .map(|room| ServiceRoom {
+                reads: self.service_reads.from(&self.server, &room.slug, address).is_some(),
+                posts: self.server.room(&room.slug).is_ok_and(|room| room.is_poster(address)),
+                slug: room.slug,
+            })
+            .collect()
+    }
+
+    /// The rooms the service at `address` is in whose short name comes after `after`, as many as fit a page (task T551).
+    /// Only a room it may read says where its last change is.
+    pub fn service_rooms_page(&self, address: &str, after: &str) -> Result<RoomsPage, ReadError> {
+        self.check_alive().map_err(|error| ReadError::Post(ServicePostError::Durable(error)))?;
+        let mut rest = self.server.rooms_of(address).into_iter().filter(|room| room.slug.as_str() > after);
+        let rooms = rest.by_ref().take(MAX_ROOMS).map(|room| {
+            let reads = self.service_reads.from(&self.server, &room.slug, address).is_some();
+            let head = self.server.room(&room.slug).ok().filter(|_| reads).map(RoomService::head);
+            OwnRoom { direct: crate::direct::is_direct(&self.server, &room.slug), room: room.slug, name: room.name, head }
+        });
+        Ok(RoomsPage { rooms: rooms.collect(), more: rest.next().is_some() })
     }
 
     /// Where the service at `address` began to read `slug`.
@@ -253,6 +301,11 @@ impl DurableServer {
             return Err(ReadError::NoSuchRoom);
         }
         self.service_reads.from(&self.server, slug, address).ok_or(ReadError::NotAllowed)
+    }
+
+    /// Whether the service at `address` may read the message at `cursor` of `slug` (task T553).
+    pub(crate) fn service_may_read(&self, slug: &str, address: &str, cursor: u64) -> bool {
+        self.reads_from(slug, address).is_ok_and(|from| cursor > from)
     }
 
     /// The messages of `slug` that were posted, edited or deleted after the position `after`, for the service at
@@ -299,7 +352,7 @@ impl DurableServer {
         if quoted <= from || !self.is_live_post(slug, address, quoted) {
             return Err(ReadError::NoSuchMessage);
         }
-        let made = self.add_post(slug, address, text, &[], now_ms, Some(Quoting { of: quoted, key: Some(key) }));
+        let made = self.add_post(slug, address, text, &[], now_ms, Making { quoted: Some(quoted), key: Some(key) });
         let cursor = made.map_err(|error| match error {
             AttachError::Durable(error) => ReadError::Post(ServicePostError::Durable(error)),
             // It has no files to refuse.
@@ -308,7 +361,7 @@ impl DurableServer {
             }
         })?;
         self.quotes.insert((slug.to_owned(), cursor), quoted);
-        self.service_posts.keep_reply(slug, address, key, print, cursor);
+        self.service_posts.keep_made(slug, address, key, print, cursor);
         Ok(Posted { cursor, found: false })
     }
 }

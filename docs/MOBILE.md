@@ -80,6 +80,18 @@ and a new layout.
   dark, so that the icons there can be read. On Android only the main thread may do that, so the activity's own class
   does (`run` in `xtask/src/dex.rs`). To check it: `adb shell cmd uimode night yes`, or
   `xcrun simctl ui booted appearance dark`.
+- Emoji and the letters Inter lacks are drawn with the phone's own fonts (T642): Android's are found through its
+  `fonts.xml`, an iPhone's through CoreText.
+- The size the phone's text is set to is read in the same place (T583): `fontScale` on Android, and what `UIFontMetrics`
+  makes of 100 points on iPhone. The window draws everything that large, from 80 to 200 %, until the person chooses a size
+  in the app. For a new text size Android builds its bars again, and says for about half a second that nothing is covered
+  below; the app looks again when that changes. To check it: `adb shell settings put system font_scale 1.3`, or
+  `xcrun simctl ui booted content_size accessibility-medium`.
+- High contrast and less motion are read there too (T584): `UiModeManager.getContrast` (Android 14 and later) and
+  `ValueAnimator.areAnimatorsEnabled` on Android, `UIAccessibilityDarkerSystemColorsEnabled` and
+  `UIAccessibilityIsReduceMotionEnabled` on iPhone. To check it: `adb shell settings put secure contrast_level 1.0`,
+  `adb shell settings put global animator_duration_scale 0`, or `xcrun simctl ui booted increase_contrast enabled`. Android
+  may say so only when the app is opened again.
 - To check it on an emulator: change the text size while the app is open (`adb shell settings put system font_scale
   1.3`); start the app on an emulator with wiped data right after it boots, when Android sets its theme colours; and,
   with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It
@@ -114,8 +126,9 @@ What both phones share is in [CALLS.md](CALLS.md). Nothing is asked of the perso
 | In a call | The app's audio session is one for calls: the loudspeaker, or the headset or Bluetooth device that is connected. Music in another app stops, and may go on afterwards | The app holds the audio focus, so music in another app stops. Android takes the connected headset, otherwise the loudspeaker |
 | Another app in front | The call goes on (`UIBackgroundModes` audio) | The call goes on, by a foreground service of type microphone with a notification, **You are in a call**, that leads back to the app (T456). Taking the app out of the list of recent apps ends the call |
 | The screen | May go off | May go off; a wake lock keeps the phone working. It stays on only while the app may not use the microphone, because Android allows the service only then |
+| A voice message (T567) | The same audio session while it is recorded | The app holds the audio focus and the screen stays on. Behind another app Android gives no microphone without a call, so the recording ends there, and what was said is kept |
 | Camera (T461) | Asked for when it is first turned on. iOS turns the picture and stops the camera behind other apps | The same question. The app tells the camera how the phone is held and whether the app is in front (`apps/crewcraft-android/src/shell.rs`) |
-| Permissions | The microphone, asked in the first call, and the camera | The microphone and, from Android 13 on, notifications, asked together in the first call, and the camera. Without notifications the call goes on as well, and Android lists the app among those that are active. `WAKE_LOCK`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, never asked |
+| Permissions | The microphone, asked in the first call or voice message, and the camera | The microphone and, from Android 13 on, notifications, asked together in the first call or voice message, and the camera. Without notifications the call goes on as well, and Android lists the app among those that are active. `WAKE_LOCK`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, never asked |
 
 - While the question is open, the call bar says that the system asks. A yes counts within 3 seconds, in the same call. After a no the call goes on without a microphone. Android and iOS then stop
   asking, and only the phone's settings can allow it.
@@ -174,7 +187,7 @@ Android 10 to 12, a file from the network.
 
 ### Links (T405, T500)
 
-- The manifest lets the activity open `crewcraft://enroll` (an invitation) and `crewcraft://open` links (a room or a
+- The manifest lets the activity open `crewcraft://enroll` (an invitation) `crewcraft://share` (a document of a library) and `crewcraft://open` links (a room or a
   message) (`VIEW`, `DEFAULT`, `BROWSABLE`). At start the
   app reads the launching intent's data over JNI (`jvm::launch_link`, through `AndroidApp::activity_as_ptr`; the
   `ndk-context` context is the Application, not the activity), and `crewcraft::app::opened_with_link` takes it only
@@ -210,8 +223,11 @@ the program, an `Info.plist` (identifier `io.github.setsuad.crewcraft`, `Minimum
 On iOS, `crewcraft` opens `DesktopApp` through `crewcraft::ios` (`apps/crewcraft/src/ios.rs`):
 
 - **Window.** eframe runs winit's iOS backend, which starts UIKit's application loop from Rust's `main`. Only wgpu
-  (Metal) is built for iOS; glow and the screen reader stay desktop-only (glutin has no iOS backend, and AccessKit has
-  no iOS adapter yet).
+  (Metal) is built for iOS; glow stays desktop-only (glutin has no iOS backend).
+- **VoiceOver (T582).** eframe's `accesskit` feature gives UIKit every control of the window as an accessibility element:
+  its name, kind, state, value and place on the screen. AccessKit builds them once the system first asks, so without
+  VoiceOver, Switch Control or the like nothing is sent. VoiceOver's double tap arrives as a click, which alone gives a
+  text field neither the focus nor the keyboard; `PhoneApp` asks for both.
 - **Keyboard.** Tapping a text field gives it the focus; egui then asks for text input, and winit makes its view the
   first responder, which raises the keyboard; typed characters and Backspace arrive as key events. The enrollment and
   sign-in forms are as wide as the screen at most, so their fields always have a visible cursor (a field pushed past
@@ -228,8 +244,8 @@ On iOS, `crewcraft` opens `DesktopApp` through `crewcraft::ios` (`apps/crewcraft
   only names it.
 
 Known gaps, each for a later task: the keyboard's Return key does nothing (winit 0.30 sends it as a `"\n"` character,
-which egui does not treat as Enter; the forms' buttons and the composer's Send button work), there is no VoiceOver
-yet, and the app is iPhone-only and portrait-only. A device build adds the App Store's 1024-pixel icon in a one-image asset catalog, compiled by `actool` (T424).
+which egui does not treat as Enter; the forms' buttons and the composer's Send button work), and
+the app is iPhone-only and portrait-only. A device build adds the App Store's 1024-pixel icon in a one-image asset catalog, compiled by `actool` (T424).
 
 **Checking it on a simulator.** Nothing can tap a simulator from a script, so `crewcraft --focus-first-field` (a
 launch argument, `xcrun simctl launch <device> io.github.setsuad.crewcraft --focus-first-field`) gives the first text

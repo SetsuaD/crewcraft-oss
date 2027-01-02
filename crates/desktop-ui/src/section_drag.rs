@@ -26,6 +26,8 @@ pub(crate) enum Dragged {
 pub(crate) enum Part {
     Pinned,
     Section(String),
+    /// A team, by its short name (T534).
+    Team(String),
     Others,
     Archive,
 }
@@ -166,7 +168,9 @@ impl Window {
             }
             // The archive is not a place to put a room by hand (T509 archives one); one that is in it goes back there.
             (Dragged::Room(room), Part::Archive, _) if !self.archived.contains(room) => return None,
-            (Dragged::Room(room), Part::Others | Part::Archive, _) => {
+            // Nor is a team: its channels go back there out of a section.
+            (Dragged::Room(room), Part::Team(team), _) if self.teams.of(room).is_none_or(|of| of.team != *team) => return None,
+            (Dragged::Room(room), Part::Team(_) | Part::Others | Part::Archive, _) => {
                 let mut lines = self.drag.lines.iter().filter(|other| other.part == line.part).map(|line| line.rect);
                 let first = lines.next()?;
                 Landing {
@@ -182,7 +186,7 @@ impl Window {
                 let (other, after) = match part {
                     Part::Pinned => (all.first()?.name.clone(), Some(false)),
                     Part::Section(other) => (other.clone(), None),
-                    Part::Others | Part::Archive => (all.last()?.name.clone(), Some(true)),
+                    Part::Team(_) | Part::Others | Part::Archive => (all.last()?.name.clone(), Some(true)),
                 };
                 let mut lines = self.drag.lines.iter().filter(|line| line.part == Part::Section(other.clone())).map(|line| line.rect);
                 let first = lines.next()?;

@@ -13,7 +13,7 @@ fn message(cursor: u64) -> CurrentRecord {
 }
 
 fn reaction(cursor: u64) -> CurrentRecord {
-    CurrentRecord::Reaction { cursor, reaction: 1, author: "bo@example.org".into() }
+    CurrentRecord::Reaction { cursor, reaction: 1.into(), author: "bo@example.org".into() }
 }
 
 fn page(head: u64, older: bool, records: Vec<CurrentRecord>) -> CurrentPage {
@@ -97,5 +97,5 @@ fn a_window_ahead_of_the_view_agrees_with_it_once_the_events_between_arrive() {
     }
     assert_eq!(held(&view), [40, 90, 95]);
     assert!(view.shown().iter().any(|entry| format!("{entry:?}").contains("second edit")));
-    assert_eq!(view.reactions()[&40][&1].len(), 1);
+    assert_eq!(view.reactions()[&40][&1.into()].len(), 1);
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use crewcraft_client_core::sections::{Edit, MAX_SECTION_NAME, Section, edited, section_of};
 use crewcraft_ui_model::Command;
-use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 
 use crate::new_room::part;
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, focus_if, live_label};
@@ -222,7 +222,7 @@ impl Window {
             part(ui, ("section", name), |ui| {
                 if let Some((_, text)) = form.renaming.as_mut().filter(|(of, _)| of == name) {
                     let label = ui.label(format!("New name for {name}"));
-                    let typed = ui.add(TextEdit::singleline(text).char_limit(MAX_SECTION_NAME).desired_width(f32::INFINITY)).labelled_by(label.id);
+                    let typed = ui.add(crate::one_line(text).char_limit(MAX_SECTION_NAME).desired_width(f32::INFINITY)).labelled_by(label.id);
                     focus_if(&mut form.focus_to, Focus::Rename(name.clone()), &typed);
                     let entered = typed.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                     let (mut save, mut cancel) = (entered, false);
@@ -305,8 +305,7 @@ impl Window {
         let room = room.filter(|(room, _)| section_of(&form.list, room).is_none());
         let label = ui.label("Name of a new section");
         let id = ui.make_persistent_id("crewcraft-new-section");
-        let typed =
-            ui.add(TextEdit::singleline(&mut form.new).id(id).char_limit(MAX_SECTION_NAME).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let typed = ui.add(crate::one_line(&mut form.new).id(id).char_limit(MAX_SECTION_NAME).desired_width(f32::INFINITY)).labelled_by(label.id);
         focus_if(&mut form.focus_to, Focus::New, &typed);
         // Nothing before it took the focus: there is no open room.
         focus_if(&mut form.focus_to, Focus::First, &typed);

@@ -1,0 +1,43 @@
+{
+  "id": "T655-logo",
+  "title": "The organization's logo in the app",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/administration.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_look.rs",
+    "apps/crewcraft-server/tests/t653_server_look.rs",
+    "apps/crewcraft-server/tests/t654_look_from_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/file_chooser.rs",
+    "apps/crewcraft/src/look_commands.rs",
+    "apps/crewcraft/src/look_file.rs",
+    "apps/crewcraft/src/people_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/tests/t653_look_in_app.rs",
+    "crates/desktop-ui/src/attach.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/logo.rs",
+    "crates/desktop-ui/src/server_look.rs",
+    "crates/desktop-ui/tests/t654_look_window.rs",
+    "crates/proto/src/administration.rs",
+    "crates/proto/src/server_look.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t655_logo_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t655_logo_window",
+  "depends_on": [
+    "T653-server-look",
+    "T654-look-from-the-app"
+  ],
+  "spec": "`logo.png` in the server's data directory is the organization's logo: a PNG picture of at most 640 by 160 pixels and 64 KiB. It is part of the look that T653 hands to the apps, which draw it before the name in the title bar and above the sign-in page, also before a sign-in once they have it. It is scaled for the screen it is drawn on, and the bar stays as high as it was. A file that is no such picture is refused like a theme that does not check out; one that cannot be drawn leaves the name alone. It stands beside the name, so a screen reader is told nothing twice.\n\nAn administrator sets it in the page of T654 or with `server-look logo`: the app makes it of a PNG, JPEG, GIF or WebP picture, never enlarged, upright, see-through where it was and without anything else of the file, and shows it on light and on dark before the server gets it. The change is in the audit log. `LookAct` 5 carries it, and a look and its answer end with it.\n\nNot here: choosing it on a phone, a second logo for dark colors, and the program's own icon.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md"
+  ]
+}

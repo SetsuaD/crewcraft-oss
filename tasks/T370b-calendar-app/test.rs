@@ -171,10 +171,31 @@ fn cancel_asks_first_and_the_cancelled_meeting_is_marked() {
     h.get_by_label("Yes, cancel the meeting").click();
     h.run();
     assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::CancelMeeting { room: ROOM.into(), meeting: 7, version: 1 })]);
+    assert!(h.get_by_label("Schedule a meeting").is_focused(), "its own button went away");
     h.state_mut().apply(week(vec![listed(7, 2, "Weekly review", MeetingState::Cancelled)]));
     h.run();
     h.get_by_label("Weekly review (cancelled)");
     assert!(h.query_by_label("Join Weekly review").is_none() && h.query_by_label("Edit Weekly review").is_none(), "a cancelled meeting is done");
+}
+
+/// Somebody else cancels the meeting, or it starts, while its question is open.
+#[test]
+fn a_question_that_has_become_idle_goes_and_leaves_the_keyboard_in_the_calendar() {
+    for on_it in [true, false] {
+        let mut h = calendar(vec![listed(7, 1, "Weekly review", MeetingState::Scheduled)]);
+        h.get_by_label("Cancel Weekly review").click();
+        h.run();
+        assert!(h.get_by_label("Keep the meeting").is_focused());
+        if !on_it {
+            h.get_by_label("Next week").focus();
+            h.run();
+        }
+        h.state_mut().apply(week(vec![listed(7, 2, "Weekly review", MeetingState::Cancelled)]));
+        h.run();
+        assert!(h.query_by_label("Keep the meeting").is_none());
+        assert!(h.get_by_label(if on_it { "Schedule a meeting" } else { "Next week" }).is_focused());
+        h.get_by_label("That meeting has started or was cancelled already.");
+    }
 }
 
 #[test]

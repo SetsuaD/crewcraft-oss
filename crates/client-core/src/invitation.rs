@@ -5,17 +5,20 @@
 //! Owns: [`Invitation`], what an invitation says, and the checks that keep what people typed from adding lines to a
 //! calendar file or headers to an email. `ics` writes the calendar file, `message` the email, `link` the link.
 //!
-//! Called by: the app's `meeting_file` (`entry`, `file_name`); the rest by nothing yet (the app's Invite guests, T370r). Calls: `crewcraft_proto::meeting`.
+//! Called by: the app's `meeting_file` and `meeting_commands`, its worker, which makes the link, and the lobby's panel (T370r).
+//! Calls: `crewcraft_proto::meeting`.
 
 mod ics;
 pub mod link;
 mod message;
 
-use chrono::{DateTime, Utc};
+use std::fmt;
+
+use chrono::{DateTime, FixedOffset, Utc};
 use crewcraft_proto::meeting::Meeting;
 
-pub use ics::{entry, file_name, ics};
-pub use message::message;
+pub use ics::{entries, entry, file_name, ics, mail_name};
+pub use message::{message, text};
 
 /// The longest address a mail server has to take.
 const MAX_ADDRESS: usize = 254;
@@ -43,11 +46,12 @@ pub enum InvitationError {
     BadDomain,
     /// The link has spaces or control characters in it.
     BadLink,
-    /// The meeting or the invitation is at a time no calendar has.
+    /// The meeting or the invitation is at a time no calendar has, or the organizer is in a time zone there is none of.
     BadTime,
 }
 
-/// What an invitation says. The meeting's agenda is the room's own, and no invitation carries it.
+/// What an invitation says. The meeting's agenda is the room's own, and no invitation carries it. The `Debug` output has only
+/// which meeting it is: the link lets anybody in who has it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Invitation {
     pub meeting: Meeting,
@@ -60,6 +64,8 @@ pub struct Invitation {
     pub link: String,
     /// When the invitation is written, UTC, Unix milliseconds.
     pub stamp_ms: u64,
+    /// How many seconds the organizer's time is ahead of UTC when the meeting starts (negative: behind).
+    pub offset_seconds: i32,
 }
 
 /// The times of a meeting and of what is written about it.
@@ -67,6 +73,12 @@ struct Checked {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     stamp: DateTime<Utc>,
+}
+
+impl fmt::Debug for Invitation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Invitation").field("meeting", &self.meeting.id).finish_non_exhaustive()
+    }
 }
 
 impl Invitation {
@@ -82,6 +94,10 @@ impl Invitation {
         }
         times(&self.meeting, self.stamp_ms)
     }
+
+    fn zone(&self) -> Result<FixedOffset, InvitationError> {
+        FixedOffset::east_opt(self.offset_seconds).ok_or(InvitationError::BadTime)
+    }
 }
 
 fn times(meeting: &Meeting, stamp_ms: u64) -> Result<Checked, InvitationError> {
@@ -96,7 +112,8 @@ fn time(ms: u64) -> Result<DateTime<Utc>, InvitationError> {
     time.filter(|time| time.year() <= 9999).ok_or(InvitationError::BadTime)
 }
 
-fn is_address(address: &str) -> bool {
+/// Whether an invitation can be sent to `address`: a plain `name@example.org`.
+pub fn is_address(address: &str) -> bool {
     let Some((local, domain)) = address.split_once('@') else { return false };
     let symbols = local.bytes().all(|byte| byte.is_ascii_alphanumeric() || LOCAL_SYMBOLS.contains(&byte));
     symbols && address.len() <= MAX_ADDRESS && local.split('.').all(|part| !part.is_empty()) && link::is_host(domain)

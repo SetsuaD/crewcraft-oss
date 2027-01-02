@@ -1,0 +1,52 @@
+{
+  "id": "T569-recurring-meetings",
+  "title": "Meetings that repeat",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t569_series_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/later.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/meeting_series.rs",
+    "crates/desktop-ui/tests/t569_series_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/series.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/series.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t569_series.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t569_series",
+  "depends_on": [
+    "T563-repeat",
+    "T566-meeting-roles"
+  ],
+  "spec": "A staff meeting can be scheduled every day, weekday, week, two weeks or month until a last day, at most a year ahead (REQUIREMENTS 2.5, docs/MEETINGS.md). The app works out the starts in the person's time zone with later::repeat, and the server makes an ordinary meeting at each: 2 to 367, going up, by whoever may schedule one there. The server remembers which were made together and how often. Request 123 makes a series, tells which meetings of a week are of one and which of a series follow a meeting and can still be changed, and changes or cancels several of one series, each at the version last seen, all or none. Frame 194 answers with their numbers, versions, starts and how often; both only with more::MEETING_SERIES. The room gets one line and the journal one meeting record each time. In the calendar's form a new meeting is once or repeats, and a change is of one meeting or also of those after it, which then move by as much as clocks show; a cancellation asks the same. By keyboard too; the command line does it with meeting every, change-following and cancel-following.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/series.rs",
+    "crates/server-core/src/series.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/desktop-ui/src/meeting_series.rs"
+  ]
+}

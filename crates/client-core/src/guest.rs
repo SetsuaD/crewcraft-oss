@@ -3,7 +3,9 @@
 //! transport, deadlines and feeding `ClientSession::receive` events to the returned request; this module opens no
 //! guest entrance or listener. A transport advertising the feature must also wait for each Sync's fresh lobby state.
 
-pub use crewcraft_proto::guest::{GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
+pub use crewcraft_proto::guest::{
+    GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestPlace, GuestReply, GuestState,
+};
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::request::{FEATURE_GUEST_MEETINGS, FEATURE_MEETINGS, Request, Response};
 
@@ -47,6 +49,11 @@ impl GuestRequest {
 
     pub fn list(session: &mut ClientSession, meeting: u64, now_ms: u64) -> Result<(Self, Vec<u8>), GuestRequestError> {
         Self::send(session, Request::GuestLobbyList { meeting }, now_ms)
+    }
+
+    /// Where the meeting's open link leads (T370r). The server has to have announced `more::GUEST_LINKS`.
+    pub fn place(session: &mut ClientSession, meeting: u64, now_ms: u64) -> Result<(Self, Vec<u8>), GuestRequestError> {
+        Self::send(session, Request::GuestLinkPlace { meeting }, now_ms)
     }
 
     pub fn decide(
@@ -110,6 +117,7 @@ impl GuestRequest {
             | (Request::GuestLinkClose { meeting, .. }, GuestReply::Lobby(lobby))
             | (Request::GuestLobbyList { meeting }, GuestReply::Lobby(lobby))
             | (Request::GuestLobbyDecide { meeting, .. }, GuestReply::Lobby(lobby)) => lobby.meeting == *meeting && lobby.revision == cursor,
+            (Request::GuestLinkPlace { meeting }, GuestReply::Place(place)) => place.meeting == *meeting && place.meeting == cursor,
             _ => false,
         }
     }

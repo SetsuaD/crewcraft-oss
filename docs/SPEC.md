@@ -58,8 +58,10 @@ already-enrolled device (approved with a TOTP code).
 
 > **Implementation status (early development).** On a server that signs people in through an identity provider, an
 > administrator's new code enrolls another device (task T418a). On a server with its own passwords it does too, and the
-> person proves the password and the authenticator they already have (task T418b). No device can request a code yet, and
-> the sessions of the other devices go on: they are not asked again.
+> person proves the password and the authenticator they already have (task T418b). From a device they are signed in on,
+> people make such a code themselves, as a link and a picture for a phone's camera (tasks T630 and T631). It lasts an hour.
+> Where the server has their password they type an authenticator code for it; where an identity provider signs them in, it
+> asks them on the new device. Once a new device is enrolled, all others ask for a sign-in again.
 
 ## 3. Product scope
 
@@ -69,8 +71,8 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
 > earlier versions are for its author and for an admin or an owner of its room, whose reading is in the audit log; in a
 > direct message for its author only (task T479).
 > Sync preserves the cursor order and sends the deletion event without the redacted bodies or mentions, including after
-> reopening the journal. The append-only journal still retains the recorded operations. Storage redaction remains open
-> for ROADMAP M2.
+> reopening the journal. The append-only journal still retains the recorded operations, until the operator's
+> `erase-removed` writes it again without the words of messages that are gone (task T578).
 
 - **Accounts.** CrewCraft is standalone: it has its own account store (email, TOTP, devices) because a public product
   cannot depend on any one organization's identity system. The password is the person's mailbox password, checked at
@@ -86,6 +88,22 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
   512 room names, as `Sync`'s events follow its answer. The server lists only the caller's own memberships. It is an addition to protocol version 1 announced by handshake feature bit 1
   (`FEATURE_LIST_ROOMS`): a client sends it only to a server that agreed to the bit, so older servers keep working,
   and the client then keeps the rooms it already follows. Wire details: `crates/proto/src/request.rs`.
+- **A person's teams.** A client that agreed to `more::TEAMS` gets one more frame, the last that answers `ListRooms`: the
+  teams the person is in and which of the listed rooms are their channels. Any other client gets each channel's name with
+  its team's before it. A private channel is listed for the people in it only. A channel shared by several teams is listed
+  once, under the first of them that the person is in, and a client that agreed to `more::SHARED` gets a frame before that
+  one with the teams that share it. A client that agreed to `more::LIKE_TEAMS` can ask for a new team with the channels of
+  another of the person's teams (tag 115). Wire details: `crates/proto/src/teams.rs`.
+- **Reactions.** One of six with a name, or any other emoji, told apart from text by the blocks Unicode keeps for them; a
+  message has at most 20 different ones. A client that did not agree to `more::ANY_REACTION` gets only the six, and passes
+  over the others. Wire details: `crates/proto/src/reaction.rs`.
+- **Stickers.** A client that agreed to `more::STICKERS` lists the server's stickers, makes one from a picture the person can
+  read, and removes one (FILES.md, "Stickers"). Wire details: `crates/proto/src/stickers.rs`.
+- **Tabs of a room.** A client that agreed to `more::TABS` lists the tabs of a room, changes them and reads and saves their notes
+  (FILES.md, "Tabs"). Wire details: `crates/proto/src/tabs.rs`.
+- **A room's library.** A client that agreed to `more::LIBRARIES` reads and changes the folders and documents of a room
+  (FILES.md, "Libraries"), and makes and opens links to its documents. Wire details: `crates/proto/src/library.rs` and
+  `library_shares.rs`. The app shows them to the file manager of its computer over WebDAV (FILES.md, "In the file manager").
 - **Server-side sessions and authorization state**, never in a cookie or token alone (principles 3 and 15).
 - **Every security-relevant write is read back** after commit before the request reports success (principle 4).
 - **One documented lock order** for membership changes, with tests that observe the lock (principle 5).

@@ -15,9 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crewcraft_media::JoinError;
 use crewcraft_media::config::{ControlSettings, read_file};
 use crewcraft_media::intake::Handle;
+use crewcraft_media::{JoinError, Limits};
+use crewcraft_proto::call_roles::{SHARE, SHOW, SPEAK};
 use crewcraft_proto::frame::{Decoder, encode};
 use crewcraft_proto::media_control::{
     ControlMessage, MAX_CONTROL_MESSAGE, REFUSED_CALL_FULL, REFUSED_CREDENTIAL, REFUSED_OFFER, REFUSED_STOPPED, REFUSED_WRONG_CALL, decode_control,
@@ -121,6 +122,10 @@ fn serve_connection(tcp: TcpStream, config: Arc<ServerConfig>, handle: &Handle, 
                 // Acknowledge a removal only after the serving loop has applied it.
                 ControlMessage::DropPerson { seq, call, person } => handle.drop_person(call, &person).then_some(ControlMessage::Ack { seq }),
                 ControlMessage::EndCall { seq, call } => handle.end_call(call).then_some(ControlMessage::Ack { seq }),
+                ControlMessage::Limits { seq, call, what, people } => handle.limit(call, limits(what, people)).then_some(ControlMessage::Ack { seq }),
+                ControlMessage::Groups { seq, call, places } => {
+                    handle.set_groups(call, places.into_iter().collect()).then_some(ControlMessage::Ack { seq })
+                }
                 // A participant's offer, relayed by the chat server (task T360b6): the serving loop admits it or says why not.
                 ControlMessage::Join { seq, call, credential, offer } => Some(match handle.join(call, &credential, &offer) {
                     Ok(joined) => ControlMessage::JoinAnswer { seq, answer: joined.answer },
@@ -139,6 +144,12 @@ fn serve_connection(tcp: TcpStream, config: Arc<ServerConfig>, handle: &Handle, 
         }
     }
     Ok(())
+}
+
+/// What the chat server's bits say.
+fn limits(what: u8, people: Vec<String>) -> Limits {
+    let only = |part| what & part != 0;
+    Limits { microphone: only(SPEAK), camera: only(SHOW), screen: only(SHARE), people: people.into_iter().collect() }
 }
 
 /// The reason a refused join is sent back with.

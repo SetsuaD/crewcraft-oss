@@ -105,4 +105,9 @@ fn the_operator_reads_how_much_the_server_is_used() {
     // More than fits in one answer of a running server.
     check(&run(&["366"]).unwrap(), 366);
     assert!(run(&["0"]).unwrap_err().contains("from 1 to 366"));
+    // The counts of how the calls sounded are asked for the same way (task T580); nobody said anything of theirs.
+    let quality = server("call-quality", &data, &["2"]).unwrap();
+    let rows: Vec<&str> = quality.trim_end().lines().collect();
+    assert_eq!((rows.len(), rows[3]), (4, "all\t0\t0\t0\t0\t0\t0\t0\t-"), "{quality}");
+    assert_eq!(rows[0].split('\t').count(), rows[3].split('\t').count(), "{quality}");
 }

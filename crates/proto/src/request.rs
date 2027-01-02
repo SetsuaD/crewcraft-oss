@@ -31,7 +31,7 @@
 //! - tag 25 `StorageUse` (task T332a): no fields; behind `FEATURE_FILES`. Answered `Ok { cursor }` with the bytes the
 //!   person's files take, then by an id frame whose 16 bytes are that number and the person's quota, each a big-endian
 //!   u64 (`storage_of`)
-//! - tag 17 `React` (task T341a): `str room | u64 target | u8 reaction (1 to push::REACTIONS.len()) | u8 on (0 or 1)`,
+//! - tag 17 `React` (task T341a): `str room | u64 target | reaction (see `reaction`) | u8 on (0 or 1)`,
 //!   answered `Ok { cursor }` of the reaction's event; announced by `FEATURE_REACTIONS`
 //! - tags 26 to 28 (task T343), announced by `FEATURE_PINS_SAVED`: 26 `Pin` and 27 `SaveMessage` each carry
 //!   `str room | u64 target | u8 on (0 or 1)`. Pin replaces the room's pin, or clears only the matching target, and
@@ -83,6 +83,12 @@
 //!   frame (166).
 //! - tag 93 `ServiceRoom` (task T494): a service account's room for a record in another system. See `linked_room` for its
 //!   fields and the linked room frame (168).
+//! - tag 110 `ServiceRooms` (task T551): the rooms a service account is in. See `service_rooms` for its field and the rooms
+//!   page (183).
+//! - tag 111 `ServiceDirect` (task T552): a service account's message to one person, in their direct message. See
+//!   `service_post`.
+//! - tags 112 `ServiceSuggest`, 113 `ServiceSuggestions` and 114 `Suggestions` (task T553): messages a service account
+//!   suggests to a person. See `suggestions`.
 //! - tag 94 `LookInto` (task T495), announced by `more::LOOK_INTO`: a moderator lists the server's rooms or reads one. See
 //!   `look_into` for its fields and its frame (169).
 //! - tag 95 `Feedback` (task T506), announced by `more::FEEDBACK`: what a person says about the app. See `feedback` for its
@@ -92,6 +98,50 @@
 //! - tag 97 `SetAbsence` (task T513), announced by `more::ABSENCE`: when the person is out of office. See `presence`.
 //! - tag 98 `ListGroups` (task T520), announced by `more::GROUPS`: the groups of people a message can mention. See
 //!   `people_groups` for its field and the frame that follows its answer (173).
+//! - tags 99 `CREATE_TEAM`, 100 `ADD_CHANNEL`, 101 `RENAME_TEAM` (task T533) and 102 `ADD_PRIVATE_CHANNEL` (T536),
+//!   announced by `more::TEAMS`: `Team`. See `teams` for their fields and the frame that then follows every room list
+//!   (175). 103 `SHARE_CHANNEL` (T539), announced by `more::SHARED`, is another `Team`, and so is 115 `CREATE_TEAM_LIKE`
+//!   (T556), announced by `more::LIKE_TEAMS`.
+//! - tag 116 `Attendance` (task T557), announced by `more::ATTENDANCE`: who came to a meeting. See `attendance` for its
+//!   field and the frame (186).
+//! - tag 117 `MeetingNotes` (task T558), announced by `more::MEETING_NOTES`: read or save the notes of a meeting. See
+//!   `meeting_notes` for its fields and the frame (187).
+//! - tag 118 `WorkHours` (task T559), announced by `more::WORK_HOURS`: read when people work, or give the person's own hours.
+//!   See `work_hours` for its fields and the frame (188).
+//! - tag 119 `Directory` (task T560), announced by `more::DIRECTORY`: find people by their details, read a person's card, or give
+//!   the person's own details. See `directory` for its fields and the frame (189).
+//! - tag 120 `Picture` (task T561), announced by `more::PICTURES`: list who has a profile picture, read one, or give the
+//!   person's own. See `pictures` for its fields and the frame (190).
+//! - tag 121 `Repeat` (task T563), announced by `more::REPEATS`: a message the server sends at each of several times. See
+//!   `later` for its fields, and for the frame (191) that then answers `Waiting`.
+//! - tag 122 `MeetingRoles` (task T566), announced by `more::MEETING_ROLES`: who will do what in a meeting. See `call_roles`
+//!   for its fields and the frame (193).
+//! - tag 123 `MeetingSeries` (task T569), announced by `more::MEETING_SERIES`: meetings that repeat. See `series` for its
+//!   fields and the frame (194).
+//! - tag 124 `MeetingAnswers` (task T570), announced by `more::MEETING_ANSWERS`: whether people come to a meeting. See
+//!   `answers` for its fields and the frame (195).
+//! - tag 125 `FreeTimes` (task T571), announced by `more::FREE_TIMES`: when the people of a room are taken. See `free_times`
+//!   for its fields and the frame (196).
+//! - tag 126 `Administer` (task T572), announced by `more::ADMINISTRATION`: an administrator looks after the server's people.
+//!   See `administration` for its fields and the frame (197).
+//! - tag 127 `LinkPreviews` (task T579), announced by `more::LINK_PREVIEWS`: what is behind the links in messages. See
+//!   `link_previews` for its field and the frame (198).
+//! - tag 128 `CallReport` (task T580), announced by `more::CALL_REPORTS`: how the sound of a call was for the person. See
+//!   `call_report` for its fields. A response starts with 128 too; the two go opposite ways and never meet.
+//! - tag 129 `AppPackage` (task T598), announced by `more::APP_PACKAGES`: a part of the app's newer version, which the server
+//!   holds. See `app_update` for its fields; answered as `Download` is.
+//! - tag 130 `DeviceCode` (task T630), announced by `more::DEVICE_CODES`: an invitation for another device of the person's
+//!   own. See `devices` for its field and its answer.
+//! - tag 131 `GuestLinkPlace` (task T370r), announced by `more::GUEST_LINKS`: `u64 meeting`, whose guest link is open. Where that
+//!   link leads; see `guest` for the answer. A response starts with 131 too; the two go opposite ways and never meet.
+//! - tag 136 `ServerLook` (task T653), announced by `more::SERVER_LOOK`: the organization's name, theme and colors. See
+//!   `server_look` for its field and the frame (205). A response starts with 136 too; the two go opposite ways and never meet.
+//! - tag 137 `MayDo` (task T656), announced by `more::RULES`: no fields. What the person may not do here; see `rules`. A response
+//!   starts with 137 too; the two go opposite ways and never meet.
+//! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
+//!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
+//!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
+//!   (180). 109 `SHARE_DOCUMENT` (T544) is one more: see `library_shares` for its fields and frames (181, 182).
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -114,6 +164,14 @@
 //! - tag 64 `ServicePost` (task T620f): a service account's message, made once for its key. No feature bit announces
 //!   it: only a service account's connection may send it. See `service_post` for its fields and the posted frame (153).
 //! - tag 65 `ServiceNotify` (task T621): the same, in a person's own room. See `service_post`.
+//! - tag 132 `ServicePostFiles` (task T635): a service account's message with files it uploaded, made once for its key. See
+//!   `service_post`.
+//! - tag 133 `Stickers` (task T641), announced by `more::STICKERS`: list the server's stickers, add one, or take one away. See
+//!   `stickers` for its fields and its frame (200).
+//! - tag 134 `Tabs` (task T645), announced by `more::TABS`: list or change the tabs of a room, or read or save the notes of one.
+//!   See `tabs` for its fields and its frame (201).
+//! - tag 135 `Venues` (task T648), announced by `more::VENUES`: list or change the places to meet, or book one for meetings. See
+//!   `venues` for its fields and its frame (202).
 //! - tags 67 `ServiceRead` and 68 `ServiceReply` (task T622a): a service account reads a room it may read, and replies
 //!   to one message there, once for its key. See `service_read` for their fields and the read page (154).
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
@@ -146,7 +204,7 @@
 //!
 //! `ListRooms` is answered `Ok { cursor: n }`, and then, as `Sync`'s events follow its answer, by one room-list frame
 //! (`encode_rooms`): `u8 tag (131) | u32 id | u16 n | n × str room`, where `id` repeats the request's and `n` is 0 to
-//! `MAX_ROOMS`. Tag 130 is unassigned.
+//! `MAX_ROOMS`.
 //!
 //! `Search` is answered `Ok { cursor: n }`, and then by one hits frame (`encode_hits`): `u8 tag (132) | u32 id | u16 n |
 //! n × (str room | u64 cursor | str author | str snippet)`, where `n` is 0 to `MAX_HITS`, newest first: the messages the
@@ -179,7 +237,9 @@
 
 use crate::activity::ActivityFilter;
 use crate::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, MAX_GUEST_NAME_BYTES};
+use crate::meeting_notes::NotesAsk;
 use crate::message::{CodecError, MAX_BODY, MAX_NAME};
+use crate::teams::TeamAsk;
 
 pub const MAX_DETAIL: usize = 256;
 /// The most rooms one room-list frame carries.
@@ -408,6 +468,76 @@ pub const CALL_ACT: u8 = 96;
 pub const SET_ABSENCE: u8 = 97;
 /// `ListGroups` (task T520).
 pub const LIST_GROUPS: u8 = 98;
+/// `Team` (task T533).
+pub const CREATE_TEAM: u8 = 99;
+pub const ADD_CHANNEL: u8 = 100;
+pub const RENAME_TEAM: u8 = 101;
+/// `Request::Team` with a private `TeamAsk::AddChannel` (task T536).
+pub const ADD_PRIVATE_CHANNEL: u8 = 102;
+/// `Request::Team` with a `TeamAsk::Share` (task T539).
+pub const SHARE_CHANNEL: u8 = 103;
+/// `Request::Team` with a `TeamAsk::CreateLike` (task T556).
+pub const CREATE_TEAM_LIKE: u8 = 115;
+/// `Library` (task T541).
+pub const LIST_FOLDER: u8 = 104;
+pub const LIST_DOCUMENT: u8 = 105;
+pub const CHANGE_LIBRARY: u8 = 106;
+/// `Request::Library` with an `Ask::Take` (task T543).
+pub const TAKE_FILE: u8 = 107;
+/// `Request::Library` with an `Ask::Find` (task T546).
+pub const FIND_DOCUMENTS: u8 = 108;
+/// `Request::Library` with an `Ask::Share` (task T544).
+pub const SHARE_DOCUMENT: u8 = 109;
+/// `ServiceRooms` (task T551).
+pub const SERVICE_ROOMS: u8 = 110;
+/// `ServiceDirect` (task T552).
+pub const SERVICE_DIRECT: u8 = 111;
+/// `ServiceSuggest`, `ServiceSuggestions` and `Suggestions` (task T553).
+pub const SERVICE_SUGGEST: u8 = 112;
+pub const SERVICE_SUGGESTIONS: u8 = 113;
+pub const SUGGESTIONS: u8 = 114;
+/// `Attendance` (task T557).
+pub const ATTENDANCE: u8 = 116;
+/// `MeetingNotes` (task T558).
+pub const MEETING_NOTES: u8 = 117;
+/// `WorkHours` (task T559).
+pub const WORK_HOURS: u8 = 118;
+/// `Directory` (task T560).
+pub const DIRECTORY: u8 = 119;
+/// `Picture` (task T561).
+pub const PICTURE: u8 = 120;
+pub const REPEAT: u8 = 121;
+/// `MeetingRoles` (task T566).
+pub const MEETING_ROLES: u8 = 122;
+/// `MeetingSeries` (task T569).
+pub const MEETING_SERIES: u8 = 123;
+/// `MeetingAnswers` (task T570).
+pub const MEETING_ANSWERS: u8 = 124;
+/// `FreeTimes` (task T571).
+pub const FREE_TIMES: u8 = 125;
+/// `Administer` (task T572).
+pub const ADMINISTER: u8 = 126;
+/// `LinkPreviews` (task T579).
+pub const LINK_PREVIEWS: u8 = 127;
+/// `CallReport` (task T580).
+pub const CALL_REPORT: u8 = 128;
+/// `AppPackage` (task T598).
+pub const APP_PACKAGE: u8 = 129;
+/// `DeviceCode` (task T630).
+pub const DEVICE_CODE: u8 = 130;
+/// `GuestLinkPlace` (task T370r).
+pub const GUEST_LINK_PLACE: u8 = 131;
+/// `ServicePostFiles` (task T635).
+pub const SERVICE_POST_FILES: u8 = 132;
+/// `Stickers` (task T641).
+pub const STICKERS: u8 = 133;
+/// `Tabs` (task T645).
+pub const TABS: u8 = 134;
+/// `Venues` (task T648).
+pub const VENUES: u8 = 135;
+/// `ServerLook` (task T653).
+pub const SERVER_LOOK: u8 = 136;
+pub const MAY_DO: u8 = 137;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -512,6 +642,10 @@ pub enum Request {
     ListGroups {
         room: String,
     },
+    /// Make a team, or add a channel to one, or rename one (task T533; `teams`).
+    Team(TeamAsk),
+    /// Read or change the library of a room (task T541; `library`).
+    Library(crate::library::Ask),
     /// Who else writes a message in `room` now; with `writing`, the asking person does (task T483; `writing`).
     Writing {
         room: String,
@@ -572,6 +706,11 @@ pub enum Request {
     /// Send a message at a time to come (task T487; `later`).
     Later {
         draft: crate::later::Draft,
+    },
+    /// Send a message at a time to come, and again at each time of `repeat` (task T563; `later`).
+    Repeat {
+        draft: crate::later::Draft,
+        repeat: crate::later::Repeat,
     },
     /// The person's messages that wait to be sent, after doing `act` with one of them (task T487; `later`).
     Waiting {
@@ -637,7 +776,7 @@ pub enum Request {
     React {
         room: String,
         target: u64,
-        reaction: u8,
+        reaction: crate::reaction::Reaction,
         on: bool,
     },
     /// Start a call in `room`, or join its open one (task T360a1).
@@ -756,6 +895,13 @@ pub enum Request {
         key: String,
         text: String,
     },
+    /// Post `text` with `files` in `room` as the service account this connection belongs to, once for `key` (task T635).
+    ServicePostFiles {
+        room: String,
+        key: String,
+        text: String,
+        files: Vec<crate::service_post::FileOf>,
+    },
     /// Post `text` for `person`, in their own room `room_name`, as the service account this connection belongs to, once
     /// for `key` (task T621).
     ServiceNotify {
@@ -783,6 +929,24 @@ pub enum Request {
         record: String,
         name: String,
         people: Vec<String>,
+    },
+    /// Post `text` in the direct message of this connection's service account and `person`, once for `key` (task T552).
+    ServiceDirect {
+        person: String,
+        key: String,
+        text: String,
+    },
+    /// Suggest a message to a person, as this connection's service account (task T553).
+    ServiceSuggest(crate::suggestions::Suggest),
+    /// What became of what this connection's service account suggested, after taking `withdraw` back.
+    ServiceSuggestions {
+        withdraw: Option<u64>,
+    },
+    /// The messages that services suggest to this connection's person.
+    Suggestions,
+    /// The rooms this connection's service account is in, by short name, from the first after `after` on (task T551).
+    ServiceRooms {
+        after: String,
     },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
@@ -821,6 +985,60 @@ pub enum Request {
     /// Join meeting `meeting`'s call: its room's open call, or a new one (task T370a).
     MeetingJoin {
         meeting: u64,
+    },
+    /// Who came to meeting `meeting`, and when (task T557; `attendance`).
+    Attendance {
+        meeting: u64,
+    },
+    /// Read or save the notes of a meeting (task T558; `meeting_notes`).
+    MeetingNotes(NotesAsk),
+    /// How meeting `meeting`'s call will begin, after doing `act`, one about roles, or `Look` (task T566; `call_roles`).
+    MeetingRoles {
+        meeting: u64,
+        act: crate::call_acts::CallAct,
+    },
+    /// Make, look for, change or cancel meetings that repeat (task T569; `series`).
+    MeetingSeries(crate::series::SeriesAct),
+    /// Say whether the person comes to a meeting, or ask who does (task T570; `answers`).
+    MeetingAnswers(crate::answers::AnswerAct),
+    /// When the people of a room are taken (task T571; `free_times`).
+    FreeTimes(crate::free_times::TimesAsk),
+    /// Look after the people of the server (task T572; `administration`).
+    Administer(crate::administration::AdminAct),
+    /// What is behind these addresses (task T579; `link_previews`).
+    LinkPreviews(Vec<String>),
+    /// How the organization wants the app to look, unless it is the look with this hash (task T653; `server_look`).
+    ServerLook(crate::server_look::LookHash),
+    /// What the organization does not let this person do (task T656; `rules`).
+    MayDo,
+    /// How the sound of a call was for this person (task T580; `call_report`).
+    CallReport {
+        call: u64,
+        report: crate::call_report::CallReport,
+    },
+    /// Some bytes of a newer version of the app (task T598; `app_update`).
+    AppPackage(crate::app_update::PackagePart),
+    /// Make an invitation for another device of this person, who proves with their authenticator's code that it is them
+    /// (task T630; `devices`).
+    DeviceCode(Option<crate::devices::AuthenticatorCode>),
+    /// Where the guest link of `meeting` leads, without its code (task T370r; `guest`).
+    GuestLinkPlace {
+        meeting: u64,
+    },
+    /// Read when people work, or give the person's own hours (task T559; `work_hours`).
+    WorkHours(crate::work_hours::HoursAsk),
+    /// Find people, read a card, or give the person's own details (task T560; `directory`).
+    Directory(crate::directory::DirectoryAsk),
+    /// List who has a profile picture, read one, or give the person's own (task T561; `pictures`).
+    Picture(crate::pictures::PictureAsk),
+    /// The server's stickers: list them, add one, or take one away (task T641).
+    Stickers(crate::stickers::StickerAsk),
+    /// The places to meet: list or change them, or which meetings have one (task T648).
+    Venues(crate::venues::VenueAsk),
+    /// The tabs of a room: list or change them, or read or save the notes of one (task T645).
+    Tabs {
+        room: String,
+        ask: crate::tabs::TabAsk,
     },
     /// Explicitly create a guest meeting or update its lobby setting (T370c).
     GuestMeetingSave {
@@ -1073,6 +1291,14 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
         }
+        Request::ServicePostFiles { room, key, text, files } => {
+            out.push(SERVICE_POST_FILES);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
+            write_str(&mut out, text, 0, MAX_BODY)?;
+            crate::service_post::write_files(&mut out, files)?;
+        }
         Request::ServiceRead { room, after } => {
             out.push(SERVICE_READ);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1094,6 +1320,32 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room_name, 1, MAX_NAME)?;
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
+        }
+        Request::ServiceSuggest(suggest) => {
+            out.push(SERVICE_SUGGEST);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::suggestions::write_suggest(&mut out, suggest)?;
+        }
+        Request::ServiceSuggestions { withdraw } => {
+            out.push(SERVICE_SUGGESTIONS);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&withdraw.unwrap_or(0).to_be_bytes());
+        }
+        Request::Suggestions => {
+            out.push(SUGGESTIONS);
+            out.extend_from_slice(&id.to_be_bytes());
+        }
+        Request::ServiceDirect { person, key, text } => {
+            out.push(SERVICE_DIRECT);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, person, 1, MAX_AUTHOR)?;
+            write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
+            write_str(&mut out, text, 0, MAX_BODY)?;
+        }
+        Request::ServiceRooms { after } => {
+            out.push(SERVICE_ROOMS);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, after, 0, MAX_NAME)?;
         }
         Request::ServiceRoom { record, name, people } => {
             out.push(SERVICE_ROOM);
@@ -1246,6 +1498,73 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::later::write_draft(&mut out, draft)?;
         }
+        Request::MeetingSeries(act) => {
+            out.push(MEETING_SERIES);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::series::write_series(&mut out, act)?;
+        }
+        Request::MeetingAnswers(act) => {
+            out.push(MEETING_ANSWERS);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::answers::write_answers(&mut out, act)?;
+        }
+        Request::FreeTimes(ask) => {
+            out.push(FREE_TIMES);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::free_times::write_ask(&mut out, ask)?;
+        }
+        Request::Administer(act) => {
+            out.push(ADMINISTER);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::administration::write_act(&mut out, act)?;
+        }
+        Request::LinkPreviews(addresses) => {
+            out.push(LINK_PREVIEWS);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::link_previews::write_ask(&mut out, addresses)?;
+        }
+        Request::CallReport { call, report } => {
+            out.push(CALL_REPORT);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&call.to_be_bytes());
+            crate::call_report::write_report(&mut out, report)?;
+        }
+        Request::AppPackage(part) => {
+            out.push(APP_PACKAGE);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::app_update::write_part(&mut out, part)?;
+        }
+        Request::ServerLook(have) => {
+            out.push(SERVER_LOOK);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(have);
+        }
+        Request::MayDo => {
+            out.push(MAY_DO);
+            out.extend_from_slice(&id.to_be_bytes());
+        }
+        Request::DeviceCode(code) => {
+            out.push(DEVICE_CODE);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::devices::write_code(&mut out, code.as_ref());
+        }
+        Request::GuestLinkPlace { meeting } => {
+            out.push(GUEST_LINK_PLACE);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&meeting.to_be_bytes());
+        }
+        Request::MeetingRoles { meeting, act } => {
+            out.push(MEETING_ROLES);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&meeting.to_be_bytes());
+            crate::call_acts::write_act(&mut out, act)?;
+        }
+        Request::Repeat { draft, repeat } => {
+            out.push(REPEAT);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::later::write_draft(&mut out, draft)?;
+            crate::later::write_repeat(&mut out, repeat)?;
+        }
         Request::Waiting { act } => {
             out.push(WAITING);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1285,6 +1604,30 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(LIST_GROUPS);
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, room, 1, MAX_NAME)?;
+        }
+        Request::Team(ask) => {
+            out.push(match ask {
+                TeamAsk::Create { .. } => CREATE_TEAM,
+                TeamAsk::CreateLike { .. } => CREATE_TEAM_LIKE,
+                TeamAsk::AddChannel { private: false, .. } => ADD_CHANNEL,
+                TeamAsk::AddChannel { private: true, .. } => ADD_PRIVATE_CHANNEL,
+                TeamAsk::Rename { .. } => RENAME_TEAM,
+                TeamAsk::Share { .. } => SHARE_CHANNEL,
+            });
+            out.extend_from_slice(&id.to_be_bytes());
+            ask.write(&mut out)?;
+        }
+        Request::Library(ask) => {
+            out.push(match ask {
+                crate::library::Ask::Folder { .. } => LIST_FOLDER,
+                crate::library::Ask::Versions { .. } => LIST_DOCUMENT,
+                crate::library::Ask::Change { .. } => CHANGE_LIBRARY,
+                crate::library::Ask::Take { .. } => TAKE_FILE,
+                crate::library::Ask::Find(_) => FIND_DOCUMENTS,
+                crate::library::Ask::Share(_) => SHARE_DOCUMENT,
+            });
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::library::write_ask(&mut out, ask)?;
         }
         Request::RoomStamps => {
             out.push(ROOM_STAMPS);
@@ -1375,14 +1718,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             files.iter().for_each(|file| out.extend_from_slice(file));
         }
         Request::React { room, target, reaction, on } => {
-            if crate::push::reaction_name(*reaction).is_none() {
-                return Err(CodecError::BadKind(*reaction));
-            }
             out.push(REACT);
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&target.to_be_bytes());
-            out.push(*reaction);
+            reaction.write(&mut out)?;
             out.push(u8::from(*on));
         }
         Request::Pin { room, target, on } | Request::SaveMessage { room, target, on } => {
@@ -1494,6 +1834,56 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             out.extend_from_slice(&from_ms.to_be_bytes());
             out.extend_from_slice(&to_ms.to_be_bytes());
+        }
+        Request::Attendance { meeting } => {
+            out.push(ATTENDANCE);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&meeting.to_be_bytes());
+        }
+        Request::WorkHours(ask) => {
+            out.push(WORK_HOURS);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::work_hours::write_ask(&mut out, ask)?;
+        }
+        Request::Directory(ask) => {
+            out.push(DIRECTORY);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::directory::write_ask(&mut out, ask)?;
+        }
+        Request::Stickers(ask) => {
+            out.push(STICKERS);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::stickers::write_ask(&mut out, ask)?;
+        }
+        Request::Venues(ask) => {
+            out.push(VENUES);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::venues::write_ask(&mut out, ask)?;
+        }
+        Request::Tabs { room, ask } => {
+            out.push(TABS);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            crate::tabs::write_ask(&mut out, ask)?;
+        }
+        Request::Picture(ask) => {
+            out.push(PICTURE);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::pictures::write_ask(&mut out, ask)?;
+        }
+        Request::MeetingNotes(ask) => {
+            let (kind, version) = match ask {
+                NotesAsk::Read { known, .. } => (1, known),
+                NotesAsk::Save { version, .. } => (2, version),
+            };
+            out.push(MEETING_NOTES);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.push(kind);
+            out.extend_from_slice(&ask.meeting().to_be_bytes());
+            out.extend_from_slice(&version.to_be_bytes());
+            if let NotesAsk::Save { text, .. } = ask {
+                write_str(&mut out, text, 0, MAX_BODY)?;
+            }
         }
         Request::MeetingJoin { meeting } => {
             out.push(MEETING_JOIN);
@@ -1631,6 +2021,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
+        && !(CREATE_TEAM..=MAY_DO).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1719,6 +2110,12 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
             Request::ServicePost { room, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
         }
+        SERVICE_POST_FILES => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
+            let text = read_string(bytes, &mut pos, 0, MAX_BODY)?;
+            Request::ServicePostFiles { room, key, text, files: crate::service_post::read_files(bytes, &mut pos)? }
+        }
         SERVICE_READ => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             Request::ServiceRead { room, after: read_u64(bytes, &mut pos)? }
@@ -1741,6 +2138,15 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let people = crate::new_room::read_people(bytes, &mut pos, crate::new_room::MAX_ROOM_PEOPLE)?;
             Request::ServiceRoom { record, name, people }
         }
+        SERVICE_SUGGEST => Request::ServiceSuggest(crate::suggestions::read_suggest(bytes, &mut pos)?),
+        SERVICE_SUGGESTIONS => Request::ServiceSuggestions { withdraw: Some(read_u64(bytes, &mut pos)?).filter(|number| *number != 0) },
+        SUGGESTIONS => Request::Suggestions,
+        SERVICE_DIRECT => {
+            let person = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
+            let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
+            Request::ServiceDirect { person, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
+        }
+        SERVICE_ROOMS => Request::ServiceRooms { after: read_string(bytes, &mut pos, 0, MAX_NAME)? },
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -1770,6 +2176,22 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::SetStatus { choice, text, minutes: read_u32(bytes, &mut pos)? }
         }
         LIST_GROUPS => Request::ListGroups { room: read_string(bytes, &mut pos, 1, MAX_NAME)? },
+        CREATE_TEAM => Request::Team(TeamAsk::read_create(bytes, &mut pos)?),
+        CREATE_TEAM_LIKE => Request::Team(TeamAsk::read_create_like(bytes, &mut pos)?),
+        SHARE_CHANNEL => Request::Team(TeamAsk::read_share(bytes, &mut pos)?),
+        LIST_FOLDER => Request::Library(crate::library::read_folder(bytes, &mut pos)?),
+        LIST_DOCUMENT => Request::Library(crate::library::read_versions_ask(bytes, &mut pos)?),
+        CHANGE_LIBRARY => Request::Library(crate::library::read_change_ask(bytes, &mut pos)?),
+        TAKE_FILE => Request::Library(crate::library::read_take(bytes, &mut pos)?),
+        FIND_DOCUMENTS => Request::Library(crate::library::read_find(bytes, &mut pos)?),
+        SHARE_DOCUMENT => Request::Library(crate::library::Ask::Share(crate::library_shares::read_ask(bytes, &mut pos)?)),
+        ADD_CHANNEL | RENAME_TEAM | ADD_PRIVATE_CHANNEL => {
+            let (team, name) = TeamAsk::read_names(bytes, &mut pos)?;
+            Request::Team(match tag {
+                RENAME_TEAM => TeamAsk::Rename { team, name },
+                tag => TeamAsk::AddChannel { team, name, private: tag == ADD_PRIVATE_CHANNEL },
+            })
+        }
         SET_ABSENCE => Request::SetAbsence { absence: crate::presence::read_absence(bytes, &mut pos)? },
         WRITING => Request::Writing { room: read_string(bytes, &mut pos, 1, MAX_NAME)?, writing: read_bool(bytes, &mut pos)? },
         RECEIPTS => {
@@ -1906,10 +2328,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         REACT => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let target = read_u64(bytes, &mut pos)?;
-            let [reaction] = read_array::<1>(bytes, &mut pos)?;
-            if crate::push::reaction_name(reaction).is_none() {
-                return Err(CodecError::BadKind(reaction));
-            }
+            let reaction = crate::reaction::Reaction::read(bytes, &mut pos)?;
             let on = match read_array::<1>(bytes, &mut pos)? {
                 [0] => false,
                 [1] => true,
@@ -2013,6 +2432,49 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let from_ms = read_u64(bytes, &mut pos)?;
             let to_ms = read_u64(bytes, &mut pos)?;
             Request::MeetingList { from_ms, to_ms }
+        }
+        ATTENDANCE => Request::Attendance { meeting: read_u64(bytes, &mut pos)? },
+        WORK_HOURS => Request::WorkHours(crate::work_hours::read_ask(bytes, &mut pos)?),
+        DIRECTORY => Request::Directory(crate::directory::read_ask(bytes, &mut pos)?),
+        MEETING_SERIES => Request::MeetingSeries(crate::series::read_series(bytes, &mut pos)?),
+        MEETING_ANSWERS => Request::MeetingAnswers(crate::answers::read_answers(bytes, &mut pos)?),
+        FREE_TIMES => Request::FreeTimes(crate::free_times::read_ask(bytes, &mut pos)?),
+        ADMINISTER => Request::Administer(crate::administration::read_act(bytes, &mut pos)?),
+        LINK_PREVIEWS => Request::LinkPreviews(crate::link_previews::read_ask(bytes, &mut pos)?),
+        CALL_REPORT => Request::CallReport { call: read_u64(bytes, &mut pos)?, report: crate::call_report::read_report(bytes, &mut pos)? },
+        APP_PACKAGE => Request::AppPackage(crate::app_update::read_part(bytes, &mut pos)?),
+        SERVER_LOOK => Request::ServerLook(read_array(bytes, &mut pos)?),
+        MAY_DO => Request::MayDo,
+        DEVICE_CODE => Request::DeviceCode(crate::devices::read_code(bytes, &mut pos)?),
+        GUEST_LINK_PLACE => Request::GuestLinkPlace { meeting: read_u64(bytes, &mut pos)? },
+        MEETING_ROLES => {
+            let meeting = read_u64(bytes, &mut pos)?;
+            let act = crate::call_acts::read_act(bytes, &mut pos)?;
+            if act != crate::call_acts::CallAct::Look && !act.is_about_roles() {
+                return Err(CodecError::BadKind(MEETING_ROLES));
+            }
+            Request::MeetingRoles { meeting, act }
+        }
+        REPEAT => {
+            let draft = crate::later::read_draft(bytes, &mut pos)?;
+            Request::Repeat { draft, repeat: crate::later::read_repeat(bytes, &mut pos)? }
+        }
+        STICKERS => Request::Stickers(crate::stickers::read_ask(bytes, &mut pos)?),
+        VENUES => Request::Venues(crate::venues::read_ask(bytes, &mut pos)?),
+        TABS => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            Request::Tabs { room, ask: crate::tabs::read_ask(bytes, &mut pos)? }
+        }
+        PICTURE => Request::Picture(crate::pictures::read_ask(bytes, &mut pos)?),
+        MEETING_NOTES => {
+            let [kind] = read_array(bytes, &mut pos)?;
+            let meeting = read_u64(bytes, &mut pos)?;
+            let version = read_u64(bytes, &mut pos)?;
+            Request::MeetingNotes(match kind {
+                1 => NotesAsk::Read { meeting, known: version },
+                2 => NotesAsk::Save { meeting, version, text: read_string(bytes, &mut pos, 0, MAX_BODY)? },
+                other => return Err(CodecError::BadKind(other)),
+            })
         }
         MEETING_JOIN => Request::MeetingJoin { meeting: read_u64(bytes, &mut pos)? },
         GUEST_MEETING_SAVE => {
@@ -2710,7 +3172,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 99, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 138, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

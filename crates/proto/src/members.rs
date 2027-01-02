@@ -10,9 +10,10 @@
 //!   1 member, 2 admin, 3 owner.
 //! - request `ChangeMember` (`request::CHANGE_MEMBER`, tag 59): `str room | str person (1 to request::MAX_AUTHOR) | u8
 //!   change | u8 seen`, where a change is 1 add as a member, 2 remove (one's own address: leave), 3 make a member, 4
-//!   make an admin, 5 make an owner, and `seen` is the role the asker last saw the person have. A role change is
-//!   refused when the person has another role by now, so nobody demotes someone by acting on an old list; for adding
-//!   and removing `seen` says nothing. Answered `Ok { cursor }`: the cursor of the line the change wrote in the room, or
+//!   make an admin, 5 make an owner, 6 allow to post where only admins may and 7 no longer (both only with
+//!   `more::POSTERS`, task T540), and `seen` is the role the asker last saw the person have. A role change is
+//!   refused when the person has another role by now, so nobody demotes someone by acting on an old list; for adding,
+//!   removing, 6 and 7 `seen` says nothing. Answered `Ok { cursor }`: the cursor of the line the change wrote in the room, or
 //!   the room's head when there was nothing to change.
 //! - push `RoomLine` (`push::ROOM_LINE`, tag 88): the line the server wrote for a change. See `push`.
 
@@ -60,6 +61,10 @@ pub enum MemberChange {
     MakeMember,
     MakeAdmin,
     MakeOwner,
+    /// Let a member post in a room where only admins may (task T540).
+    AllowPosts,
+    /// No longer let them.
+    StopPosts,
 }
 
 impl MemberChange {
@@ -71,12 +76,16 @@ impl MemberChange {
             Self::MakeMember => 3,
             Self::MakeAdmin => 4,
             Self::MakeOwner => 5,
+            Self::AllowPosts => 6,
+            Self::StopPosts => 7,
         }
     }
 
     /// The change a byte stands for.
     pub fn from_code(code: u8) -> Option<Self> {
-        [Self::Add, Self::Remove, Self::MakeMember, Self::MakeAdmin, Self::MakeOwner].into_iter().find(|change| change.code() == code)
+        [Self::Add, Self::Remove, Self::MakeMember, Self::MakeAdmin, Self::MakeOwner, Self::AllowPosts, Self::StopPosts]
+            .into_iter()
+            .find(|change| change.code() == code)
     }
 }
 
@@ -228,7 +237,7 @@ mod tests {
         };
         let bytes = encode_request(9, &change)?;
         // The last two bytes: the change, then the role seen.
-        for (back, unknowns) in [(2, [0, 6, 255]), (1, [4, 9, 255])] {
+        for (back, unknowns) in [(2, [0, 8, 255]), (1, [4, 9, 255])] {
             for unknown in unknowns {
                 let mut changed = bytes.clone();
                 let at = changed.len() - back;

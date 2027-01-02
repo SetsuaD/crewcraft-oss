@@ -17,12 +17,12 @@ fn table(dex: &[u8], at: usize, widths: &[usize]) -> Vec<Vec<usize>> {
 }
 
 #[test]
-fn both_kinds_of_link_open_the_app_and_nothing_else_does() {
+fn each_kind_of_link_opens_the_app_and_nothing_else_does() {
     let manifest = android::manifest(&Version::parse("0.1.0").unwrap()).unwrap();
     let hosts: Vec<&str> =
         manifest.split(r#"<data android:scheme="crewcraft" android:host=""#).skip(1).map(|rest| rest.split_once('"').unwrap().0).collect();
-    assert_eq!(hosts, ["enroll", "open"]);
-    assert_eq!(manifest.matches("<data ").count(), 2);
+    assert_eq!(hosts, ["enroll", "open", "share"]);
+    assert_eq!(manifest.matches("<data ").count(), 3);
     assert!(manifest.contains(r#"android:launchMode="singleTask""#), "a link goes to the app that runs");
 }
 

@@ -48,6 +48,12 @@
 //! - tag 20 `Moderator` (task T486): `str email | u8 on (0 or 1)`: whether the person is a moderator of the server.
 //! - tag 21 `PersonExpected` (task T497): `str email`. The person has no account yet; others can write to them and put them
 //!   in rooms. Their first enrollment, or a `PersonReset`, ends it.
+//! - tag 22 `ServiceDirect` (task T552): `str name | u8 on (0 or 1)`: whether people may write to the service directly.
+//! - tag 24 `Administrator` (task T572): `str email | u8 on (0 or 1)`: whether the person is an administrator of the server.
+//! - tag 25 `Joining` (task T637): `u8 domains (0 to 10) | str domain, for each`, and unless there are none
+//!   `bytes[32] bootstrap_pub | u64 made_ms | u64 expires_ms`: the link everybody at these domains may join with, in place
+//!   of the one before. With no domains there is no link any more.
+//! - tag 23 `ServiceLooks` (task T554): `str name | u8 on (0 or 1)`: whether the service may read rooms it is not in.
 //!
 //! A raw session token is never in a record: only its SHA-256.
 //!
@@ -60,6 +66,7 @@ use crewcraft_proto::message::CodecError;
 
 use crewcraft_authz::{Capabilities, Capability, Grant, Record};
 
+use crate::joining::{JoiningLink, MAX_DOMAINS};
 use crate::seal::{KEY_ID_BYTES, NONCE_BYTES, Sealed, TAG_BYTES};
 
 /// Longest string field, in bytes.
@@ -181,14 +188,33 @@ pub enum AccountOp {
     ServiceRemoved {
         name: String,
     },
-    /// The person starts over: only a new invitation lets them in again (task T468).
+    /// The service may read rooms it is not in, or no longer (task T554).
+    ServiceLooks {
+        name: String,
+        on: bool,
+    },
+    /// People may write to the service directly, or no longer (task T552).
+    ServiceDirect {
+        name: String,
+        on: bool,
+    },
     Moderator {
+        email: String,
+        on: bool,
+    },
+    /// Whether the person looks after the people of the server (task T572).
+    Administrator {
         email: String,
         on: bool,
     },
     PersonExpected {
         email: String,
     },
+    /// The link an organization's people join with, from now on; `None`: no longer any (task T637).
+    Joining {
+        link: Option<JoiningLink>,
+    },
+    /// The person starts over: only a new invitation lets them in again (task T468).
     PersonReset {
         email: String,
     },
@@ -260,8 +286,12 @@ impl fmt::Debug for AccountOp {
             AccountOp::ServiceCreated { name, .. } => write!(f, "ServiceCreated {{ name: {name:?}, .. }}"),
             AccountOp::ServiceEnrolled { device_id, .. } => write!(f, "ServiceEnrolled {{ device_id: {device_id}, .. }}"),
             AccountOp::ServiceRemoved { name } => write!(f, "ServiceRemoved {{ name: {name:?} }}"),
+            AccountOp::ServiceLooks { name, on } => write!(f, "ServiceLooks {{ name: {name:?}, on: {on} }}"),
+            AccountOp::ServiceDirect { name, on } => write!(f, "ServiceDirect {{ name: {name:?}, on: {on} }}"),
             AccountOp::Moderator { email, on } => write!(f, "Moderator {{ email: {email:?}, on: {on} }}"),
+            AccountOp::Administrator { email, on } => write!(f, "Administrator {{ email: {email:?}, on: {on} }}"),
             AccountOp::PersonExpected { email } => write!(f, "PersonExpected {{ email: {email:?} }}"),
+            AccountOp::Joining { link } => write!(f, "Joining {{ domains: {:?}, .. }}", link.as_ref().map(|link| &link.domains)),
             AccountOp::PersonReset { email } => write!(f, "PersonReset {{ email: {email:?} }}"),
             AccountOp::SessionRevoked { .. } => f.write_str("SessionRevoked { .. }"),
             AccountOp::SignedIn { email, device_id, counter, .. } => {
@@ -381,14 +411,32 @@ pub fn encode_account_op(op: &AccountOp) -> Result<Vec<u8>, CodecError> {
             out.push(18);
             put_str(&mut out, name)?;
         }
-        AccountOp::Moderator { email, on } => {
-            out.push(20);
+        AccountOp::ServiceDirect { name, on } | AccountOp::ServiceLooks { name, on } => {
+            out.push(if matches!(op, AccountOp::ServiceLooks { .. }) { 23 } else { 22 });
+            put_str(&mut out, name)?;
+            out.push(u8::from(*on));
+        }
+        AccountOp::Moderator { email, on } | AccountOp::Administrator { email, on } => {
+            out.push(if matches!(op, AccountOp::Moderator { .. }) { 20 } else { 24 });
             put_str(&mut out, email)?;
             out.push(u8::from(*on));
         }
         AccountOp::PersonExpected { email } => {
             out.push(21);
             put_str(&mut out, email)?;
+        }
+        AccountOp::Joining { link } => {
+            out.push(25);
+            let domains = link.as_ref().map(|link| link.domains.as_slice()).unwrap_or_default();
+            out.push(u8::try_from(domains.len()).ok().filter(|count| usize::from(*count) <= MAX_DOMAINS).ok_or(CodecError::FieldLength)?);
+            for domain in domains {
+                put_str(&mut out, domain)?;
+            }
+            if let Some(JoiningLink { bootstrap_pub, made_ms, expires_ms, .. }) = link {
+                out.extend_from_slice(bootstrap_pub);
+                out.extend_from_slice(&made_ms.to_be_bytes());
+                out.extend_from_slice(&expires_ms.to_be_bytes());
+            }
         }
         AccountOp::PersonReset { email } => {
             out.push(19);
@@ -586,16 +634,33 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
         },
         18 => AccountOp::ServiceRemoved { name: r.str()? },
         19 => AccountOp::PersonReset { email: r.str()? },
-        20 => {
-            let email = r.str()?;
+        20 | 22..=24 => {
+            let who = r.str()?;
             let on = match r.u8()? {
                 0 => false,
                 1 => true,
                 other => return Err(CodecError::BadKind(other)),
             };
-            AccountOp::Moderator { email, on }
+            match tag {
+                20 => AccountOp::Moderator { email: who, on },
+                22 => AccountOp::ServiceDirect { name: who, on },
+                24 => AccountOp::Administrator { email: who, on },
+                _ => AccountOp::ServiceLooks { name: who, on },
+            }
         }
         21 => AccountOp::PersonExpected { email: r.str()? },
+        25 => {
+            let count = r.u8()?;
+            if usize::from(count) > MAX_DOMAINS {
+                return Err(CodecError::FieldLength);
+            }
+            let domains = (0..count).map(|_| r.str()).collect::<Result<Vec<_>, _>>()?;
+            let link = match count {
+                0 => None,
+                _ => Some(JoiningLink { domains, bootstrap_pub: r.array()?, made_ms: r.u64()?, expires_ms: r.u64()? }),
+            };
+            AccountOp::Joining { link }
+        }
         8 => AccountOp::SessionCreated { token_sha256: r.array()?, email: r.str()?, device_id: r.u64()?, created_ms: r.u64()? },
         9 => AccountOp::SessionRevoked { token_sha256: r.array()? },
         10 => AccountOp::SignedIn { email: r.str()?, device_id: r.u64()?, counter: r.u64()?, token_sha256: r.array()?, created_ms: r.u64()? },

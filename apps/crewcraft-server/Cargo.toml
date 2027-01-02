@@ -29,6 +29,8 @@ crewcraft-proto.workspace = true
 crewcraft-server-core.workspace = true
 # identity.toml (T611f).
 crewcraft-strict-toml.workspace = true
+# The organization's own themes are checked before an app gets them (T653).
+crewcraft-theme.workspace = true
 crewcraft-tls.workspace = true
 crewcraft-totp.workspace = true
 # apps.toml (T413a): versions of the app and their order.
@@ -47,10 +49,16 @@ x509-parser.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# What a guest in a call does with its keys (T370k).
+crewcraft-call-crypto.workspace = true
 crewcraft = { path = "../crewcraft" }
+crewcraft-audio.workspace = true
 crewcraft-desktop-ui.workspace = true
 crewcraft-ui-model.workspace = true
+# T598: releases signed in the test.
+ed25519-dalek.workspace = true
 crewcraft-client-core.workspace = true
+crewcraft-dav.workspace = true
 rcgen.workspace = true
 # T360b4: the media core and real WebRTC offers, to show a revoked person is dropped from the media.
 crewcraft-media = { path = "../crewcraft-media" }

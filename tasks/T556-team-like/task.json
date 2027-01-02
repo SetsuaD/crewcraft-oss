@@ -1,0 +1,44 @@
+{
+  "id": "T556-team-like",
+  "title": "A new team starts with the channels of another",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t556_team_copy.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/team_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/tests/t556_team_like_window.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/teams.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/room_details.rs",
+    "crates/server-core/src/teams.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "crates/server-core/tests/t556_team_like.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t556_team_like",
+  "depends_on": [
+    "T533-teams",
+    "T534-teams-window",
+    "T536-private-channels",
+    "T538-archive-team",
+    "T539-shared-channels"
+  ],
+  "spec": "Somebody who makes a team can start it with the channels of a team they are in (REQUIREMENTS 2.2). The new team gets a channel of the same name, topic and rule for who can write for each channel of the other, General's topic and rule too. It gets no messages, files, people or settings of the other team, none of its private channels, and none that another team shares with it; archived channels are left out, unless the whole team is archived. General says how many channels the team was made with, and not whose they were. The team and its channels are one journal record, so there is all of it or nothing, also after a restart. The channels count as added by that person that day, and with too many no team is made. Someone who is not in the other team is told that there is no such team. The New team form has a list of the person's teams, by keyboard and by screen reader, on a wide window and a phone, and 'team copy <name>' does it on the command line. The request goes only to a server that says it can (more::LIKE_TEAMS).",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}

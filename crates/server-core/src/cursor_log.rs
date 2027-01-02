@@ -11,7 +11,7 @@ pub enum Since<T> {
 }
 
 /// A log that keeps the newest `capacity` events. Appends assign cursors starting at 1.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct EventLog<T> {
     events: VecDeque<(u64, T)>,
     head: u64,
@@ -59,6 +59,11 @@ impl<T: Clone> EventLog<T> {
         }
         let events: Vec<(u64, T)> = self.events.iter().skip_while(|(c, _)| *c <= cursor).cloned().collect();
         Since::Events(events)
+    }
+
+    /// The cursor of the oldest event still held.
+    pub fn oldest(&self) -> Option<u64> {
+        self.events.front().map(|(cursor, _)| *cursor)
     }
 
     /// Events held now.

@@ -6,14 +6,16 @@
 //! TLS to an authorizer), one request per connection (`Connection: close`), and reading the answer strictly: a status
 //! line, at most `MAX_HEADER_BYTES` of headers, and a body by `Content-Length` or chunked encoding, never larger than
 //! the caller's limit. Redirects are not followed; they are an error, so a provider cannot send the server elsewhere.
+//! And the start of a web page that somebody else chose (task T579): `page`, which keeps to public addresses and to a time
+//! for everything, and says where a redirect leads, for the caller to allow or not.
 //! Called by: the server's identity and authorizer code (wiring comes in a later task). Calls: `rustls` (ring), and
 //! `webpki-roots` for the public roots.
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::crypto::ring;
 use rustls::pki_types::pem::PemObject;
@@ -38,6 +40,8 @@ pub enum Error {
     /// The TLS handshake or connection failed (an untrusted certificate, a refused client certificate...).
     Tls(String),
     Timeout,
+    /// The host's name leads only to addresses that are not on the public internet (`Client::page`).
+    NotPublic,
     /// The server answered with a redirect; it is not followed.
     Redirect(u16),
     /// The answer is larger than allowed.
@@ -58,6 +62,7 @@ impl fmt::Display for Error {
             Error::Connect(kind) => write!(f, "could not connect: {kind}"),
             Error::Tls(why) => write!(f, "TLS failed: {why}"),
             Error::Timeout => f.write_str("timed out"),
+            Error::NotPublic => f.write_str("the host is not on the public internet"),
             Error::Redirect(status) => write!(f, "redirect ({status}) not followed"),
             Error::TooLarge => f.write_str("the answer is too large"),
             Error::Malformed(what) => write!(f, "malformed answer: {what}"),
@@ -94,6 +99,17 @@ impl Response {
     pub fn ok(self) -> Result<Vec<u8>, Error> {
         if (200..300).contains(&self.status) { Ok(self.body) } else { Err(Error::Status(self.status)) }
     }
+}
+
+/// The start of a web page, or where the server says it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub status: u16,
+    /// A `Location` header, as it was sent.
+    pub location: Option<String>,
+    pub content_type: Option<String>,
+    /// At most as much of the page as the client's body limit.
+    pub start: Vec<u8>,
 }
 
 /// A client with its TLS settings and limits. Cheap to clone.
@@ -170,7 +186,29 @@ impl Client {
         self.request("POST", url, headers, Some((content_type, body)))
     }
 
+    /// The start of the web page at `url`, all of it within `total`. Unless `private` hosts are fine too, only addresses on
+    /// the public internet are connected to: those the name leads to now, so that no later answer can change it.
+    pub fn page(&self, url: &str, private: bool, total: Duration) -> Result<Page, Error> {
+        let until = Instant::now() + total;
+        let mut stream = self.send("GET", url, &[("Accept", "text/html")], None, Some(Limits { private, until }))?;
+        let Answer { status, location, content_type, body, .. } = read_answer(&mut stream, self.max_body, false)?;
+        Ok(Page { status, location, content_type, start: body })
+    }
+
     fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<(&str, &[u8])>) -> Result<Response, Error> {
+        let mut stream = self.send(method, url, headers, body, None)?;
+        let Answer { status, content_type, retry_after, body, .. } = read_answer(&mut stream, self.max_body, true)?;
+        Ok(Response { status, content_type, retry_after, body })
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<(&str, &[u8])>,
+        limits: Option<Limits>,
+    ) -> Result<StreamOwned<ClientConnection, Until>, Error> {
         let target = Target::parse(url)?;
         for (name, value) in headers {
             let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
@@ -181,10 +219,10 @@ impl Client {
                 return Err(Error::BadUrl("header value"));
             }
         }
-        let tcp = self.connect(&target)?;
+        let tcp = self.connect(&target, limits)?;
         let name = ServerName::try_from(target.host.clone()).map_err(|_| Error::BadUrl("host"))?;
         let connection = ClientConnection::new(Arc::clone(&self.config), name).map_err(|e| Error::Tls(e.to_string()))?;
-        let mut stream = StreamOwned::new(connection, tcp);
+        let mut stream = StreamOwned::new(connection, Until { tcp, until: limits.map(|limits| limits.until) });
 
         let mut head = format!("{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: CrewCraft\r\n", target.path, target.authority);
         if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
@@ -203,13 +241,23 @@ impl Client {
             request.extend_from_slice(bytes);
         }
         stream.write_all(&request).and_then(|()| stream.flush()).map_err(io_error)?;
-        read_response(&mut stream, self.max_body)
+        Ok(stream)
     }
 
-    fn connect(&self, target: &Target) -> Result<TcpStream, Error> {
+    fn connect(&self, target: &Target, limits: Option<Limits>) -> Result<TcpStream, Error> {
         let addrs = (target.host.as_str(), target.port).to_socket_addrs().map_err(|e| Error::Connect(e.kind()))?;
         let mut last = io::ErrorKind::NotFound;
+        let mut left_out = false;
         for addr in addrs {
+            if let Some(Limits { private, until }) = limits {
+                if !private && !is_public(addr.ip()) {
+                    left_out = true;
+                    continue;
+                }
+                if Instant::now() >= until {
+                    return Err(Error::Timeout);
+                }
+            }
             match TcpStream::connect_timeout(&addr, self.timeout) {
                 Ok(tcp) => {
                     tcp.set_read_timeout(Some(self.timeout)).map_err(|e| Error::Connect(e.kind()))?;
@@ -220,7 +268,82 @@ impl Client {
                 Err(e) => last = e.kind(),
             }
         }
-        Err(if last == io::ErrorKind::TimedOut { Error::Timeout } else { Error::Connect(last) })
+        Err(match last {
+            io::ErrorKind::TimedOut => Error::Timeout,
+            io::ErrorKind::NotFound if left_out => Error::NotPublic,
+            kind => Error::Connect(kind),
+        })
+    }
+}
+
+/// The host, in lower case, and the port that `url` names, if this client accepts it.
+pub fn site(url: &str) -> Result<(String, u16), Error> {
+    Target::parse(url).map(|target| (target.host.to_ascii_lowercase(), target.port))
+}
+
+/// Whether `address` is one of the public internet: none of this computer, of a private network, or with another special
+/// meaning, also when it is an IPv4 address in an IPv6 one.
+pub fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => is_public_v4(address),
+        IpAddr::V6(address) => is_public_v6(address),
+    }
+}
+
+fn is_public_v4(address: Ipv4Addr) -> bool {
+    let [a, b, c, _] = address.octets();
+    !(address.is_private()
+        || address.is_loopback()
+        || address.is_link_local()
+        || address.is_documentation()
+        || a == 0
+        || a >= 224
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19)))
+}
+
+fn is_public_v6(address: Ipv6Addr) -> bool {
+    let [first, second, ..] = address.segments();
+    let [.., a, b, c, d] = address.octets();
+    // An IPv4 address, as programs and as networks that translate write it.
+    if address.to_ipv4_mapped().is_some() || (first == 0x64 && second == 0xff9b && address.octets()[4..12].iter().all(|byte| *byte == 0)) {
+        return is_public_v4(Ipv4Addr::new(a, b, c, d));
+    }
+    // The rest of 2001::/23 and 2002::/16 leads through a tunnel, and 2001:db8::/32 and 3fff::/20 are for documents.
+    (0x2000..0x4000).contains(&first) && first != 0x2002 && first != 0x3fff && !(first == 0x2001 && (second < 0x200 || second == 0xdb8))
+}
+
+/// What `page` keeps to when it connects.
+#[derive(Clone, Copy)]
+struct Limits {
+    private: bool,
+    until: Instant,
+}
+
+/// A connection that is read only until a moment, if there is one. It stands below TLS, so that the moment holds for the
+/// handshake too, however little comes at a time.
+struct Until {
+    tcp: TcpStream,
+    until: Option<Instant>,
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Until {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
     }
 }
 
@@ -281,9 +404,19 @@ impl Target {
     }
 }
 
+/// What one answer says.
+struct Answer {
+    status: u16,
+    location: Option<String>,
+    content_type: Option<String>,
+    retry_after: Option<Duration>,
+    body: Vec<u8>,
+}
+
 /// Read one answer: status line and headers (at most `MAX_HEADER_BYTES`), then the body by `Content-Length` or chunked
-/// encoding, at most `max_body` bytes. Without either, the body runs to a clean TLS close.
-fn read_response(stream: &mut impl Read, max_body: usize) -> Result<Response, Error> {
+/// encoding, at most `max_body` bytes. Without either, the body runs to a clean TLS close. A redirect, or more than
+/// `max_body`, is an error when the `whole` answer is wanted; otherwise the redirect is an answer and the rest is left.
+fn read_answer(stream: &mut impl Read, max_body: usize, whole: bool) -> Result<Answer, Error> {
     let mut buf = Vec::new();
     let header_end = loop {
         if let Some(i) = find(&buf, b"\r\n\r\n") {
@@ -311,7 +444,7 @@ fn read_response(stream: &mut impl Read, max_body: usize) -> Result<Response, Er
         return Err(Error::Malformed("status line"));
     }
     let status = parts.next().and_then(|s| (s.len() == 3).then(|| s.parse::<u16>().ok()).flatten()).ok_or(Error::Malformed("status"))?;
-    let (mut length, mut chunked, mut content_type, mut retry_after) = (None::<usize>, false, None, None);
+    let (mut length, mut chunked, mut content_type, mut retry_after, mut location) = (None::<usize>, false, None, None, None);
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(Error::Malformed("header line"))?;
         let value = value.trim();
@@ -330,6 +463,7 @@ fn read_response(stream: &mut impl Read, max_body: usize) -> Result<Response, Er
                 chunked = true;
             }
             "content-type" => content_type = Some(value.to_owned()),
+            "location" => location = Some(value.to_owned()),
             "retry-after" => {
                 retry_after = (!value.is_empty() && value.len() <= 9 && value.bytes().all(|b| b.is_ascii_digit()))
                     .then(|| value.parse::<u64>().ok())
@@ -340,19 +474,20 @@ fn read_response(stream: &mut impl Read, max_body: usize) -> Result<Response, Er
         }
     }
     if (300..400).contains(&status) {
-        return Err(Error::Redirect(status));
+        let answer = Answer { status, location, content_type, retry_after, body: Vec::new() };
+        return if whole { Err(Error::Redirect(status)) } else { Ok(answer) };
     }
     if chunked && length.is_some() {
         return Err(Error::Malformed("both content-length and chunked"));
     }
     let mut rest = Rest { pre: buf[header_end + 4..].to_vec(), pos: 0, stream };
     let body = if chunked {
-        read_chunked(&mut rest, max_body)?
+        read_chunked(&mut rest, max_body, whole)?
     } else if let Some(n) = length {
-        if n > max_body {
+        if whole && n > max_body {
             return Err(Error::TooLarge);
         }
-        let mut body = vec![0u8; n];
+        let mut body = vec![0u8; n.min(max_body)];
         rest.read_exact(&mut body)
             .map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { Error::Malformed("body shorter than content-length") } else { io_error(e) })?;
         body
@@ -366,15 +501,19 @@ fn read_response(stream: &mut impl Read, max_body: usize) -> Result<Response, Er
             }
             body.extend_from_slice(&chunk[..n]);
             if body.len() > max_body {
-                return Err(Error::TooLarge);
+                if whole {
+                    return Err(Error::TooLarge);
+                }
+                body.truncate(max_body);
+                break;
             }
         }
         body
     };
-    Ok(Response { status, content_type, retry_after, body })
+    Ok(Answer { status, location, content_type, retry_after, body })
 }
 
-fn read_chunked(rest: &mut impl Read, max_body: usize) -> Result<Vec<u8>, Error> {
+fn read_chunked(rest: &mut impl Read, max_body: usize, whole: bool) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
     loop {
         let line = read_line(rest)?;
@@ -385,12 +524,16 @@ fn read_chunked(rest: &mut impl Read, max_body: usize) -> Result<Vec<u8>, Error>
             while !read_line(rest)?.is_empty() {}
             return Ok(body);
         }
-        if body.len().saturating_add(size) > max_body {
+        let last = body.len().saturating_add(size) > max_body;
+        if last && whole {
             return Err(Error::TooLarge);
         }
         let start = body.len();
-        body.resize(start + size, 0);
+        body.resize(if last { max_body } else { start + size }, 0);
         rest.read_exact(&mut body[start..]).map_err(|_| Error::Malformed("chunk shorter than its size"))?;
+        if last {
+            return Ok(body);
+        }
         if !read_line(rest)?.is_empty() {
             return Err(Error::Malformed("chunk not followed by CRLF"));
         }

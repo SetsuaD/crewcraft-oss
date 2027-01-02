@@ -135,6 +135,13 @@ pub fn read_teams(export: &Path, out: &Path) -> io::Result<TeamsReport> {
             let body = message.get("body");
             let content = body.and_then(|b| text_of(b, "content")).unwrap_or("");
             let text = if body.and_then(|b| text_of(b, "contentType")) == Some("html") { html_to_text(content) } else { content.trim().to_owned() };
+            // The title of a post is a field of its own there, and a line of the message here (T537).
+            let subject = text_of(message, "subject").unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = match (subject.is_empty() || deleted, text.is_empty()) {
+                (true, _) => text,
+                (false, true) => format!("# {subject}"),
+                (false, false) => format!("# {subject}\n{text}"),
+            };
             let mut files = Vec::new();
             for attachment in message.get("attachments").and_then(Value::as_array).into_iter().flatten() {
                 let Some(name) = text_of(attachment, "name").filter(|n| safe_name(n)) else { continue };
@@ -272,7 +279,7 @@ pub fn html_to_text(html: &str) -> String {
     lines.join("\n")
 }
 
-fn decode_entities(text: &str) -> String {
+pub(crate) fn decode_entities(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(amp) = rest.find('&') {

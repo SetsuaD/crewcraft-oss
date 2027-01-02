@@ -202,6 +202,7 @@ pub fn manifest_with_code(version: &Version, code: u32) -> String {
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="crewcraft" android:host="enroll" />
                 <data android:scheme="crewcraft" android:host="open" />
+                <data android:scheme="crewcraft" android:host="share" />
             </intent-filter>
         </activity>
         <service

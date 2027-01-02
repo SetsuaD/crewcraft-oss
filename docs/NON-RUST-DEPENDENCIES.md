@@ -29,6 +29,8 @@ Programs that a build runs, rather than crates it compiles. Each is listed with 
 
 | The Android NDK (r27: its `clang` driver with `lld`, `llvm-ar`, and `llvm-strip` for the bundle) | `cargo xtask apk` and `cargo xtask aab` ([RELEASE.md](RELEASE.md)) | Rust's Android targets link through the NDK's clang, which supplies Android's C library, start files and system libraries to link against; `cc` uses the same clang to compile ring's C and assembly for Android. The app links only Android's own system libraries (xtask checks this). Two parts of the NDK are linked into it, LLVM's libunwind and the start file `crtbegin_so.o`; their licenses ship with the app (`xtask/licenses/`) | None: the NDK is Android's only supported way to link native code for it | Listed as a platform tool of the Android build (2026-11-19) |
 
+| `clang` and `llvm-ar` (Debian packages `clang` and `llvm`) | `cargo xtask guest-web` ([RELEASE.md](RELEASE.md#the-guests-page)) | `cc` compiles ring's C for `wasm32-unknown-unknown` with them: the page's encryption is the apps' own (`crewcraft-sframe`). gcc has no WebAssembly target. The gate does not need them | RustCrypto's `aes-gcm` and `hkdf` for the page alone: two implementations of one encryption, of which the gate would test only one against the other; ring runs the same code everywhere | |
+
 | `aapt2` (Android SDK build-tools) and the platform's `android.jar` (`platforms;android-36`) | `cargo xtask apk` and `cargo xtask aab` | `aapt2 link` turns `AndroidManifest.xml` and the launcher icons into Android's binary XML and resource table (`resources.arsc`), resolving attribute and theme names against the platform's `android.jar`. The manifest text, the icon PNGs, the APK zip and its v2 signature are written by xtask in Rust | A binary XML and resource table writer in Rust is possible (the formats are documented by AOSP's source) but no maintained crate on the license allowlist does it; the Rust crates that try are young and not reviewed | Listed as a platform tool of the Android build (2026-11-19) |
 
 | `apksigner` (Android SDK build-tools, a Java program; needs a Java runtime) | `cargo xtask apk --keystore`, only | Signs the APK with a release key held in a Java keystore (PKCS#12 or JKS), which is how release and Play upload keys are usually kept. Without `--keystore` xtask signs in Rust (v2 scheme, ECDSA P-256, `ring`) and needs neither apksigner nor Java. `apksigner verify` is also the independent check of an APK ([RELEASE.md](RELEASE.md)) | Reading a PKCS#12 keystore in Rust (`p12` crates) and signing in Rust, which xtask already does for the test key; decided with the release identity (T406) | Listed as a platform tool of the Android build (2026-11-19) |
@@ -46,6 +48,12 @@ the normal or build dependencies of one of them, on any target, include `cc`, `c
 | `crewcraft-media-crypto` | The media server's DTLS, SRTP and hashes (T362a, [CALLS.md](CALLS.md)). Every ready-made str0m backend links C (AWS-LC, OpenSSL, or `rcgen`'s AWS-LC even in str0m's RustCrypto mode), so CrewCraft supplies its own provider from RustCrypto crates and `dimpl`'s RustCrypto mode, and makes its DTLS certificate with `p256` and `x509-cert` |
 | `crewcraft-media-auth` | The media credentials the media server checks (T360b1). Ed25519 and the media key's PKCS#8 form come from `ed25519-dalek` (until T363a they came from `ring`), so the media server can link it |
 | `crewcraft-media` | The media path of the media server (T363a, [CALLS.md](CALLS.md)): str0m with no backend of its own, on `crewcraft-media-crypto`, `crewcraft-media-auth` and `crewcraft-media-pace`, which has no dependencies. The binary, `crewcraft-media-server`, is not on this list: its control connection uses `crewcraft-tls` (ring), decided 2026-11-26 |
+
+The guest's page ([MEETINGS.md](MEETINGS.md#the-guests-page)) is Rust compiled for the browser. A browser starts
+WebAssembly only from JavaScript, so `cargo xtask guest-web` has `wasm-bindgen-cli-support` (MIT OR Apache-2.0, Rust) write
+that part from the functions of the browser that the program names. It is made at build time and not kept here. `xtask`
+links that crate, so no tool has to be installed in the one version that fits. `ring` and `getrandom` get their
+random numbers from the browser (features `wasm32_unknown_unknown_js` and `js`).
 
 The lab browser lobby uses the pure-Rust request-head parser `httparse` 1.10.1, licensed MIT OR Apache-2.0.
 It adds no native runtime or build tool. Its published checksum is in `Cargo.lock`.
@@ -114,4 +122,9 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   Objective-C or Swift source, and nothing compiled from C. The same crate shows an organization's sign-in page over
   the app with Apple's `SFSafariViewController` (T414b): it links the system's SafariServices framework, declares the
   one class it uses, and ships nothing more. Its pickers for photos and files (T429) do the same with PhotosUI and
-  UniformTypeIdentifiers.
+  UniformTypeIdentifiers. The computer's file chooser (T585) is asked for the same way: on Windows and macOS through
+  `rfd`, whose bindings (`windows-sys`, the `objc2` family) compile no C, and on Linux by asking the desktop's portal over
+  D-Bus with `zbus`. `rfd` is not used on Linux: there it loads the C library `libdbus`. The device's fonts (T642) are found
+  by `fontique`: DirectWrite and CoreText through the `windows` and `objc2` crates, and on Linux fontconfig, a library of the
+  system that is opened at run time if it is there (`yeslogic-fontconfig-sys`, which compiles no C). Without it the app runs
+  with Inter alone. The font files themselves are read in Rust (`skrifa`).

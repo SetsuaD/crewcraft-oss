@@ -27,6 +27,7 @@ impl Window {
         let was_open = self.rooms.selected() == Some(room);
         self.rooms.remove(room);
         self.feeds.remove(room);
+        self.chat_windows.close(room);
         self.stale.remove(room);
         self.room_settings.remove(room);
         self.pending_files.remove(room);
@@ -34,6 +35,8 @@ impl Window {
         self.message_files.remove(room);
         self.threads.remove(room);
         self.reactions.remove(room);
+        self.emojis.room_gone(room);
+        self.tabs.room_gone(room);
         self.quotes.forget(room);
         self.origins.remove(room);
         self.marks.forget(room);
@@ -46,6 +49,7 @@ impl Window {
         self.unloaded.remove(room);
         self.loading.remove(room);
         self.open_calls.remove(room);
+        self.call_guests.remove(room);
         self.call_lines.remove(room);
         self.archived.remove(room);
         self.moderates.remove(room);

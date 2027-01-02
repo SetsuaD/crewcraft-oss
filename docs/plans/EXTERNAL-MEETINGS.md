@@ -25,14 +25,14 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | Piece | State on `main` | Missing for a guest meeting |
 |---|---|---|
 | Guest meeting record, link code, lobby, admit, decline, remove, close | done (T370c, T370d) | nothing |
-| Guest entrance over HTTPS: lookup, knock, status, leave | done, loopback lab only (T370f) | a public mode that stays dark (section 3), media signalling, an event stream |
+| Guest entrance over HTTPS: lookup, knock, status, leave | done: in the loopback lab (T370f), with media signalling and events (T370k), and on an entrance that stays dark to strangers (T370p) | a soak and the owner's review (G5, G6) |
 | Media server: admission by credential, forwarding, drops | done: audio (T363a), camera and screen share (T363c) | TCP for networks that block UDP |
-| Gate tokens for guest links | made and checked (T370g) | the key kept on disk and the listener that asks for a gate (T370p) |
-| Guest media credential and offer relay check | done (T370e) | an HTTP route to it |
-| SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) | a guest key, and SFrame inside the browser |
-| A guest page that does anything | static status page only | the whole browser client (Rust compiled to WebAssembly) |
-| The staff side of a call in the desktop app | call records and buttons; audio not yet connected to speakers and microphone; no video | either the browser stage for staff (decision D1) or the native stage (the rest of M7) |
-| Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i) | the app's Invite guests, which makes and saves them (T370r) |
+| Gate tokens for guest links | made and checked (T370g), asked for by the entrance (T370p), and in the links the app makes (T370r) | nothing |
+| Guest media credential and offer relay check | done (T370e), with its route (T370k) | nothing |
+| SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) and for a guest's keys (T370k) | nothing (T370m) |
+| A guest page that does anything | done (T370l): see, hear, be seen and heard, share a screen, encrypted (T370m); tried in Chromium and Firefox by the lab (T370n) | Safari, and a real phone |
+| The staff side of a call in the desktop app | done: the app has its own stage, with microphone, cameras and screen sharing | nothing |
+| Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i), and Invite guests in the app, which makes and saves them (T370r) | telling guests that a meeting moved or is cancelled |
 
 ## 2. Architecture
 
@@ -41,14 +41,14 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | Crate or app | Owns, for this plan |
 |---|---|
 | `crates/proto` | the guest HTTP request and reply shapes that are not already typed, the gate token's wire form |
-| `crates/server-core` | `guest_gate` (minting and checking gate tokens, section 3), guest keys and the guest event queue, the join window |
+| `crates/server-core` | `guest_gate` (minting and checking gate tokens, section 3), guests in the call (`guest_calls`), the join window |
 | `crates/client-core` | `invitation` (iCalendar, the email message, the join link), the host's "join in browser" request |
 | `crates/sframe` | unchanged; compiled to WebAssembly as well, so the browser uses the same SFrame code as the apps |
-| `apps/crewcraft-server` | the public guest listener (from the T370f lab), its budgets and certificate reload, the offer and event routes |
+| `apps/crewcraft-server` | the public guest listener (`guest_lab::public`, on the T370f lab's code), its budgets and certificate reload, the offer and event routes |
 | `apps/crewcraft-media` | video and screen-share forwarding, keyframe requests, ICE over TCP |
 | `apps/crewcraft-guest-web` (new) | the guest and host browser client: device check, lobby, call stage, SFrame in the browser's encoded transform. Rust to WebAssembly through `wasm-bindgen` and `web-sys`, no handwritten JavaScript (AGENTS.md rule 11). Served by the guest listener |
 | `apps/crewcraft` and `crates/desktop-ui` | "Invite guests" (writes the invitation), "Join in browser" for the host, lobby control (already there) |
-| `xtask` | `cargo xtask meet-lab`: the real servers on loopback and two headless browsers in one call, the acceptance check of section 6 |
+| `xtask` | `cargo xtask guest-web`: builds the page. The acceptance check of section 6, the real servers and two headless browsers in one call, is an example of `apps/crewcraft-guest-web` |
 | `apps/crewcraft-meet-helper` (deferred, section 5) | the portable helper, only if the owner chooses to build it |
 
 ### 2.2 Media path
@@ -68,7 +68,7 @@ receives the other participants' media from it. Nothing goes through an outside 
   server sees RTP headers and ciphertext only, exactly as for the apps. Browsers differ in which form of the encoded
   transform they offer; T370m measures each one instead of assuming, and decision D3 says what happens on a browser that
   has none.
-- **Keys:** a guest makes a fresh P-256 key pair in memory for each visit and publishes the public half through the
+- **Keys:** a guest makes a fresh X25519 key pair in memory for each visit and publishes the public half through the
   guest entrance once admitted. Staff seal their sender keys to it as they do to an enrolled device (T360d1), and the
   guest seals its sender key to each participant's published key. Every departure rotates keys (T360d2), so a removed
   guest gets nothing sent after the removal. The honest limit: a guest has no enrolled device, so the guest's key is
@@ -79,7 +79,7 @@ receives the other participants' media from it. Nothing goes through an outside 
   Each participant's offer carries fixed receiving sections (7 for cameras, 7 for audio, 1 for the screen share), which
   is the model T363a already uses, so nobody renegotiates when someone joins. Larger meetings need simulcast and
   renegotiation, which are M12 work.
-- **Networks that block UDP:** the media server also listens for ICE over TCP (T363d), so a guest behind a firewall that
+- **Networks that block UDP:** the media server also listens for ICE over TCP (T363d, built: [CALLS.md](../CALLS.md)), so a guest behind a firewall that
   allows only outgoing TCP still connects, with no relay service. A TURN-style relay over TLS on port 443 (CALLS.md
   "Later") is built only if the lab shows networks that ICE over TCP does not get through.
 - **Bandwidth** is the host's own: each participant's video is sent once to the server and once from the server to
@@ -96,7 +96,11 @@ guest's proof in `Authorization` and the gate token in the path (section 3):
 |---|---|
 | `POST /m/<gate>/v1/guest/offer` | an admitted guest's WebRTC offer, through the T370e relay check, answered with the media server's answer |
 | `POST /m/<gate>/v1/guest/key` | the guest's public key, once per visit |
-| `POST /m/<gate>/v1/guest/events` | a long poll (held at most 25 seconds) that answers the guest's state changes, the roster (which section carries whom) and sealed sender keys, in order, from a cursor |
+| `POST /m/<gate>/v1/guest/seal` | the guest's sender keys, sealed to the others |
+| `POST /m/<gate>/v1/guest/events` | a long poll (held at most 25 seconds) that answers how things are now: the guest's state, who is in the call and the sender keys sealed to the guest |
+
+Built on the loopback lab (T370k, [MEETINGS.md](../MEETINGS.md#guests-in-the-call)). Which section carries whom is not told: the
+key id in each frame says it.
 
 The existing four routes move under `/m/<gate>/` in the public mode. The proof keeps its T370f form and rules: never in
 a URL, a cookie or browser storage, held in memory, cleared on leave.
@@ -142,7 +146,7 @@ served.
 |---|---|
 | completes TLS and sends a request whose path does not start with a valid, unexpired gate | the connection closed with no response bytes |
 | has a valid gate for a meeting whose link is closed, cancelled or past its join window | the connection closed with no response bytes |
-| has a valid gate and asks for the page or its assets | the page, `Cache-Control: no-store`, a same-origin content security policy, no referrer |
+| has a valid gate and asks for the page or its assets, also with a query that a mail program added | the page, `Cache-Control: no-store`, a same-origin content security policy, no referrer |
 | has a valid gate and calls a guest route with a wrong code or proof | T370f's uniform refusal (only someone holding a live gate ever sees one) |
 
 And around that:
@@ -151,19 +155,22 @@ And around that:
   after the TLS handshake.
 - **Separate listener and name:** the guest listener has its own address, port, certificate and host name, as the
   T370f lab already does. The staff listener is untouched and keeps refusing anything without a device certificate.
-- **Budgets for a real network:** T370f's lab budget (16 connections, one request per connection) is too small for
-  long polling. The public mode raises the global budget to 256 concurrent connections and caps each source address at
-  8, keeps the five-second handshake and header deadlines, the 8 KiB header and 4 KiB body limits, and adds a 64 KiB
-  limit for an SDP offer. All limits come from the settings file with these defaults.
+- **Budgets for a real network:** at most 256 connections at once that have shown a live gate, and 32 of them from one
+  address (one IPv6 /64). This plan said 8, but several guests may sit in one office, and each holds a connection while
+  they wait for news. Both numbers can be set. A connection that has shown no gate yet takes none of these places; when
+  too many wait, the oldest of the busiest address goes. The five-second handshake and header deadlines, the 8 KiB header
+  and 4 KiB body limits and the 64 KiB limit for an offer are fixed.
 - **Certificate:** a browser needs a publicly trusted certificate. The operator supplies the certificate and key files
-  and the server reloads them when they change (decision D6). A public certificate is published in Certificate
+  and the server reloads them when they change (decision D6). Whoever connects without naming the host is shown no
+  certificate at all. A public certificate is published in Certificate
   Transparency logs, so the guest host name is public; a wildcard certificate keeps it out of the logs.
 - **Media port:** the media server's UDP and TCP ports answer only ICE checks whose username belongs to a credential the
   chat server issued for an admitted participant. Anything else is dropped without a reply.
 
 ### 3.3 What a scanner sees
 
-On the guest port: a TLS handshake that shows a certificate, then a closed connection for every request it can make.
+On the guest port: a TLS handshake that shows a certificate to whoever names the host, then a closed connection for every
+request it can make.
 No page, no login form, no error text, no product name, no version. On the media ports: no answer. On the staff port:
 what it sees today, a handshake that demands a client certificate and closes. This is the property the lab proves from
 outside (T370p): without a live gate, `openssl s_client` plus a hand-written HTTP/1.1 request ends with no response
@@ -193,8 +200,8 @@ would give media in one meeting and nothing else.
      Accept and Decline;
    - for a **cancelled or rescheduled** meeting, the same `UID` with a higher `SEQUENCE`, and `METHOD:CANCEL` for a
      cancellation, so the guests' calendars update the entry they already have.
-3. Sending (decision D4): first version, the app saves the message as an `.eml` file and the iCalendar file beside it,
-   and opens the organizer's mail program, so the organizer reviews and sends it from their own mailbox. Sending through
+3. Sending (decision D4): first version, the app saves the message as an `.eml` file, which holds the iCalendar file,
+   and offers to open it in the organizer's mail program, so the organizer reviews and sends it from their own mailbox. Sending through
    the server's own SMTP relay is M4 work and can replace this later without changing the message.
 4. Guests' replies (Accept, Decline) go to the organizer's mailbox as ordinary calendar replies. Reading them back into
    CrewCraft is M9.
@@ -252,8 +259,8 @@ milestone is done.
 | G0 | **Plan approved** | the owner has approved this plan and answered section 10 |
 | G1 | **Building blocks** | the five tasks in section 7: gate tokens, join links, the iCalendar file, the email message, video forwarding |
 | G2 | **A browser meeting on one machine** | the guest offer, key and event routes (T370k), the guest web client (T370l), SFrame in the browser (T370m) and the browser lab (T370n): two headless browsers, one staff and one guest, knock, are admitted and exchange audio and video through the real servers, encrypted end to end |
-| G3 | **The public guest entrance** | the public listener mode with gate tokens, silent closes, dark when idle, budgets and certificate reload (T370p), ICE over TCP (T363d), the host link (T370q) |
-| G4 | **Invite and join from the app** | Invite guests and Join in browser in the desktop app (T370r): schedule, save the invitation, open it in a calendar app, join by link from another network |
+| G3 | **The public guest entrance** | the public listener mode with gate tokens, silent closes, dark when idle, budgets and certificate reload (T370p), ICE over TCP (T363d) |
+| G4 | **Invite and join from the app** | Invite guests in the desktop app (T370r): schedule, save the invitation, open it in a calendar app, join by link from another network |
 | G5 | **Internal soak** | five days of staff-only meetings on the organization's own server with the release build |
 | G6 | **Owner review and go-live** | section 9 |
 | H1 | **Helper (deferred by D2; only if the browser lab measures a gap)** | the portable helper on Windows and macOS, signed, soaked five days |
@@ -269,8 +276,9 @@ cargo test -p crewcraft-server-core --test t370g_guest_gate \
   && cargo test -p crewcraft-client-core --test t370h_meeting_ics \
   && cargo test -p crewcraft-client-core --test t370i_invitation_message \
   && cargo test -p crewcraft-media --test t363c_video_forwarding
-# G2 (and `--browsers safari` on the macOS lab machine)
-cargo xtask meet-lab --browsers chromium,firefox
+# G2 (Safari on the macOS lab machine is still to come)
+cargo xtask guest-web --out target/guest-page \
+  && cargo run -p crewcraft-guest-web --example meet_lab -- target/guest-page target/meet-lab chromium firefox
 # G3 (the probe runs from a machine outside the organization's network)
 cargo test -p crewcraft-server --test t370p_public_guest_listener \
   && cargo test -p crewcraft-media --test t363d_ice_tcp \
@@ -305,9 +313,14 @@ gate does not compile them and stays green without stubs in the source (a `todo!
 `-D warnings`). Each task's first change adds the module its test names.
 
 Later tasks, written as test-defined tasks once the G1 tasks land: T370k (guest offer, key and event routes), T370l
-(guest web client), T370m (SFrame in the browser and guest keys), T370n (`cargo xtask meet-lab`), T370p (public guest
-listener), T363d (ICE over TCP), T370q (host link), T370r (Invite guests and Join in browser in the app), T370s (the join
-window that D5 chose), and the helper's T380 series only if D2 is reopened.
+(guest web client), T370m (SFrame in the browser and guest keys), T370n (the lab with real browsers), T370p (public guest
+listener), T363d (ICE over TCP), T370r (Invite guests in the app), T370s (the join window
+that D5 chose, which a running call keeps open), and the helper's T380 series only if D2 is reopened.
+
+**T370q (the host link and Join in browser, section 3.4) is put off.** Decision D1 chose it because staff had no other way to
+take part. Since then the desktop app got its own call stage, with cameras and screen sharing, and guests are in it by name
+(T370k2). Another way in for staff would be one more thing on the internet to guard. It comes back if the owner still wants
+staff to join from a browser.
 
 ## 8. Cost and signatures
 
@@ -358,7 +371,7 @@ A decision is reopened only by the owner.
 | D2 | The Windows and macOS helper | **A. Defer; build it only for a gap the browser lab measures, as a portable build of the native call stage.** B. Build it now (it then needs the native call stage first, so it delays go-live). C. Drop it |
 | D3 | A guest's browser has no encoded-transform interface | **A. Refuse with a clear message naming browsers that work** (end-to-end encryption is never silently off). B. Allow the guest in with a visible "not end-to-end encrypted" notice that the host must accept for that meeting |
 | D4 | Sending invitations | **A. The app saves the message and calendar file and opens the organizer's mail program; the organizer sends it.** B. The server sends through an SMTP relay (M4 work; one more credential on the server) |
-| D5 | When can a guest link be used? | **A. From 15 minutes before the start until 60 minutes after the scheduled end, inside the link's lifetime.** B. Any time until the link expires (today's behaviour) |
+| D5 | When can a guest link be used? | **A. From 15 minutes before the start until 60 minutes after the scheduled end, inside the link's lifetime.** B. Any time until the link expires (the behaviour before T370s) |
 | D6 | The guest listener's certificate | **A. Operator-supplied files, reloaded when they change.** B. A built-in ACME client (more code on the internet-facing path) |
 | D7 | Meeting size for the first version | **A. Up to 8, one screen share at a time.** B. Larger, which needs simulcast and renegotiation first |
 | D8 | Guest page contact line | **A. A line of text the operator sets ("Questions? Call ..."), and no feedback form**, because guests are not signed in and anonymous forms attract abuse. B. No contact line |

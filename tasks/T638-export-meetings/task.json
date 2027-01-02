@@ -1,0 +1,31 @@
+{
+  "id": "T638-export-meetings",
+  "title": "Meetings and calls in an export",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/export.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "crates/server-core/src/attendance.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/export.rs",
+    "crates/server-core/src/series.rs",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t638_export_meetings.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t638_export_meetings",
+  "depends_on": [
+    "T576-export",
+    "T557-attendance",
+    "T569-recurring-meetings",
+    "T570-meeting-answers"
+  ],
+  "spec": "`crewcraft-server export` (T576, REQUIREMENTS 2.11, docs/SERVER.md) also writes meetings and calls: meetings.jsonl, calls.jsonl, a part of each room's page, and their counts in index.html and manifest.json. Of a room: every meeting with its title, start, length, agenda, who called it, whether it was cancelled, repeats or is for guests, what people answered for the start it has, its notes as they are with who saved them last, the guests who were let in and when, and its calls; and every call with who started it, whether it had video, when it began and ended, and who was in it when. Of a person: the meetings they called, answered, came to or saved the notes of last, and the calls they started or were in, with nothing of what others did there: only their own answers and stays, the agenda only of meetings they called, notes only when they saved them last. A meeting counts to the day it starts, a call to the day it began. Nothing new is written in the journal: it covers what was held before. index.html says what is still not in it: what was said and shown in calls, which the server never has, and earlier versions of meetings and notes.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft-server/src/export.rs",
+    "crates/server-core/src/export.rs",
+    "docs/MEETINGS.md",
+    "docs/SERVER.md"
+  ]
+}

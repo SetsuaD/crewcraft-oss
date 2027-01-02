@@ -1,0 +1,18 @@
+[package]
+name = "crewcraft-call-crypto"
+description = "One person's keys for one call, the same code in the apps and in a guest's browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+crewcraft-media-pace.workspace = true
+crewcraft-proto.workspace = true
+crewcraft-sframe = { path = "../sframe" }
+rand_core.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

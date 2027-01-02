@@ -1,0 +1,33 @@
+{
+  "id": "T585-choose-files",
+  "title": "Choose files to attach in the computer's file chooser",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/file_chooser.rs",
+    "apps/crewcraft/src/file_chooser/portal.rs",
+    "apps/crewcraft/src/lib.rs",
+    "crates/desktop-ui/src/attach.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CRAFT-LIBS.md",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t585_choose_files.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t585_choose_files",
+  "depends_on": [
+    "T330e-files-app",
+    "T429-iphone-files",
+    "T445-go-to"
+  ],
+  "spec": "On a computer, Attach file asked for a typed path. The button and the command of the same name show the system's own file chooser instead, over the window, for several files at once: Windows' and macOS' through rfd, a Linux desktop's through its portal on the session bus. The window keeps working while it is open, and nothing changes when the person closes it. What is chosen goes up like dropped files; a message takes at most ten, counting those on their way, and the window says when not all were added. Only an answer to the app's own request counts. Where a desktop has no chooser the path entry opens, then and from then on. The keyboard is on the button again afterwards, also when the files' row has appeared.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

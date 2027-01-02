@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crewcraft_client_core::polls::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_QUESTION_CHARS, MIN_CHOICES, NewPoll, Poll, Polls as Told, Problem};
 use crewcraft_ui_model::Command;
-use egui::{Align, Align2, Button, Id, Key, Layout, RichText, ScrollArea, TextEdit, Ui, pos2, vec2};
+use egui::{Align, Align2, Button, Id, Key, Layout, RichText, ScrollArea, Ui, pos2, vec2};
 
-use crate::{Action, MessageAction, PHONE_MAX_WIDTH, Return, TOUCH_TARGET, Window, focus_if, live_label};
+use crate::{Action, MessageAction, PHONE_MAX_WIDTH, Return, TOUCH_TARGET, Window, focus_if, list_height, live_label, scrolled};
 
 /// What is wrong with a poll that is being written.
 pub fn problem_words(problem: Problem) -> String {
@@ -287,16 +287,18 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Ask a poll");
-            let height = (screen.y - 200.0).max(80.0);
-            let list = ScrollArea::vertical().id_salt("poll").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
-            list.show(ui, |ui| {
-                form_ui(ui, form);
-            });
-            live_label(ui, "crewcraft-new-poll-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal(|ui| {
-                post = ui.add_enabled(!form.sent, Button::new("Ask it")).clicked();
-                close = ui.button("Cancel").clicked();
+            scrolled(ui, |ui| {
+                ui.heading("Ask a poll");
+                let height = list_height(ui, 200.0);
+                let list = ScrollArea::vertical().id_salt("poll").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
+                list.show(ui, |ui| {
+                    form_ui(ui, form);
+                });
+                live_label(ui, "crewcraft-new-poll-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
+                ui.horizontal_wrapped(|ui| {
+                    post = ui.add_enabled(!form.sent, Button::new("Ask it")).clicked();
+                    close = ui.button("Cancel").clicked();
+                });
             });
         });
         // Once it is sent the answer decides, so that what was written is neither lost nor asked twice.
@@ -327,7 +329,7 @@ fn form_ui(ui: &mut Ui, form: &mut Form) {
     let mut focus = form.focus.take();
     let mut line = |ui: &mut Ui, name: String, text: &mut String, chars: usize, number: usize| {
         let label = ui.label(name);
-        let edit = ui.add(TextEdit::singleline(text).id_salt(("poll", number)).char_limit(chars).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let edit = ui.add(crate::one_line(text).id_salt(("poll", number)).char_limit(chars).desired_width(f32::INFINITY)).labelled_by(label.id);
         if focus == Some(number) {
             focus = None;
             edit.request_focus();

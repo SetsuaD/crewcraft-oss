@@ -40,6 +40,25 @@ fn says(h: &Harness<'_, Window>, text: &str) -> bool {
 }
 
 #[test]
+fn a_poor_connection_is_said_while_it_lasts() {
+    let mut h = in_call(360.0);
+    sounds(&mut h, |sound| (sound.poor.said, sound.poor.late) = (true, true));
+    let line = h.get_by_label("The connection is poor: the others do not hear all you say and what is said arrives late.");
+    assert!(line.accesskit_node().data().live() == Some(egui::accesskit::Live::Polite) && line.rect().right() <= 360.0);
+    sounds(&mut h, |sound| (sound.poor.said, sound.poor.heard, sound.poor.late) = (true, true, true));
+    assert!(says(&h, "the others do not hear all you say, you do not hear all they say and what is said arrives late."));
+    // Muted, nobody misses anything of theirs, and it is not good for that.
+    sounds(&mut h, |sound| (sound.poor.said, sound.poor.heard, sound.muted) = (true, true, true));
+    assert!(says(&h, "The connection is poor: you do not hear all they say."));
+    sounds(&mut h, |sound| (sound.poor.said, sound.muted) = (true, true));
+    assert!(!says(&h, "The connection is"));
+    sounds(&mut h, |sound| sound.poor.said = true);
+    assert!(says(&h, "The connection is poor: the others do not hear all you say."));
+    sounds(&mut h, |_| {});
+    assert!(!says(&h, "poor") && says(&h, "The connection is good again."));
+}
+
+#[test]
 fn what_was_said_of_a_call_goes_with_it() {
     let mut h = in_call(1100.0);
     let enter = |h: &mut Harness<'_, Window>, call| {

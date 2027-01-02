@@ -2,7 +2,7 @@
 //! itself: photos and files come from its own pickers, and a received file goes where the person sends it.
 //!
 //! Owns: what the app asks of a phone (`PhoneFiles`), and the order of things around it (`FileDesk`): the room a pick was
-//! for, the folder the copies are in while they are needed, and one picker or sheet at a time. The copies are ordinary
+//! for (or that it was for the person's profile picture, T561), the folder the copies are in while they are needed, and one picker or sheet at a time. The copies are ordinary
 //! files, so sending and saving them is the worker's existing work.
 //!
 //! Called by: `app::Controller`. Implemented by: `ios` (iPhone), `crewcraft-android` (T431). Calls: the file system.
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crewcraft_proto::push::MAX_ATTACHMENTS;
+use crewcraft_ui_model::library::Put;
 
 /// What became of the picker or the sheet shown last.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,8 +42,10 @@ pub trait PhoneFiles: Send + Sync {
 
 /// What the phone is showing the person.
 enum Shown {
-    /// A picker, for this room.
-    Picker(String),
+    /// A picker, for a message in this room, or for its library.
+    Picker(String, Option<Put>),
+    /// A picker for one photo, for the person's profile picture (task T561).
+    Picture,
     /// A way to keep this copy.
     Keeping(PathBuf),
 }
@@ -50,8 +53,10 @@ enum Shown {
 /// What the controller does next.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Step {
-    /// Send these copies to the server for `room`; each is removed once it was sent.
-    Send { room: String, files: Vec<PathBuf> },
+    /// Send these copies to the server for `room`, or for its library; each is removed once it was sent.
+    Send { room: String, put: Option<Put>, files: Vec<PathBuf> },
+    /// Make this copy the person's profile picture, and remove it.
+    Picture(PathBuf),
     /// Tell the person what went wrong.
     Say(String),
     /// Tell the person where their file is.
@@ -96,14 +101,23 @@ impl FileDesk {
         self.shown.is_some()
     }
 
-    /// Show the picker for `room`. Nothing happens while the phone still shows something.
-    pub(crate) fn pick(&mut self, room: String, photos: bool, most: usize) -> Option<Step> {
+    /// Show the picker for a message in `room`, or, with `put`, for its library. Nothing happens while the phone still shows something.
+    pub(crate) fn pick(&mut self, room: String, put: Option<Put>, photos: bool, most: usize) -> Option<Step> {
+        self.show(Shown::Picker(room, put), photos, most)
+    }
+
+    /// Show the picker for one photo, for the person's profile picture. Nothing happens while the phone still shows something.
+    pub(crate) fn pick_picture(&mut self) -> Option<Step> {
+        self.show(Shown::Picture, true, 1)
+    }
+
+    fn show(&mut self, picker: Shown, photos: bool, most: usize) -> Option<Step> {
         if self.shown.is_some() || most == 0 {
             return None;
         }
         match self.next_folder().and_then(|into| self.phone.pick(photos, most, &into)) {
             Ok(()) => {
-                self.shown = Some(Shown::Picker(room));
+                self.shown = Some(picker);
                 None
             }
             Err(_) => Some(Step::Say(NO_PICKER.to_owned())),
@@ -129,11 +143,17 @@ impl FileDesk {
         let mut steps = Vec::new();
         if let Some(news) = self.phone.news() {
             match (self.shown.take(), news) {
-                (Some(Shown::Picker(room)), FileNews::Picked { files, missed, over }) => {
-                    steps.extend(left_out(missed, over).map(Step::Say));
+                (Some(Shown::Picker(room, put)), FileNews::Picked { files, missed, over }) => {
+                    steps.extend(left_out(missed, over, put.is_some()).map(Step::Say));
                     if !files.is_empty() {
-                        steps.push(Step::Send { room, files });
+                        steps.push(Step::Send { room, put, files });
                     }
+                }
+                (Some(Shown::Picture), FileNews::Picked { files, missed, .. }) => {
+                    let mut files = files.into_iter();
+                    steps.extend(files.next().map(Step::Picture));
+                    files.for_each(|left| remove_copy(&left));
+                    steps.extend((missed > 0).then(|| Step::Say("The picture could not be read.".to_owned())));
                 }
                 (Some(Shown::Keeping(path)), FileNews::Kept(sentence)) => {
                     if let Some(before) = self.handed.replace(path) {
@@ -161,13 +181,14 @@ impl FileDesk {
 }
 
 /// What to say when not every picked file is added.
-fn left_out(missed: usize, over: usize) -> Option<String> {
+fn left_out(missed: usize, over: usize, library: bool) -> Option<String> {
     let unread = match missed {
         0 => None,
         1 => Some("1 file could not be read and was left out.".to_owned()),
         missed => Some(format!("{missed} files could not be read and were left out.")),
     };
-    let over = (over > 0).then(|| format!("A message takes at most {MAX_ATTACHMENTS} files, so not all were added."));
+    let takes = if library { "At most {} files are added at a time" } else { "A message takes at most {} files" };
+    let over = (over > 0).then(|| format!("{}, so not all were added.", takes.replace("{}", &MAX_ATTACHMENTS.to_string())));
     match (unread, over) {
         (Some(unread), Some(over)) => Some(format!("{unread} {over}")),
         (unread, over) => unread.or(over),
@@ -199,4 +220,54 @@ pub fn safe_name(name: &str) -> String {
         stem.pop();
     }
     stem + extension
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Pretend(PathBuf, Mutex<Option<FileNews>>, Mutex<Vec<(bool, usize, PathBuf)>>);
+
+    impl PhoneFiles for Pretend {
+        fn folder(&self) -> PathBuf {
+            self.0.clone()
+        }
+        fn pick(&self, photos: bool, most: usize, into: &Path) -> io::Result<()> {
+            self.2.lock().unwrap().push((photos, most, into.to_owned()));
+            Ok(())
+        }
+        fn keep(&self, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
+        fn news(&self) -> Option<FileNews> {
+            self.1.lock().unwrap().take()
+        }
+    }
+
+    #[test]
+    fn one_photo_is_picked_for_the_persons_picture_and_others_are_removed() {
+        let phone =
+            Arc::new(Pretend(std::env::temp_dir().join(format!("crewcraft-pick-{}", std::process::id())), Mutex::default(), Mutex::default()));
+        let mut desk = FileDesk::new(phone.clone());
+        assert!(desk.pick_picture().is_none() && desk.waiting());
+        let (photos, most, into) = phone.2.lock().unwrap()[0].clone();
+        assert!(photos && most == 1);
+        let files = ["a.jpeg", "b.jpeg"].map(|name| into.join(name)).to_vec();
+        files.iter().for_each(|file| std::fs::write(file, "photo").unwrap());
+        *phone.1.lock().unwrap() = Some(FileNews::Picked { files: files.clone(), missed: 0, over: 0 });
+        assert!(matches!(&desk.poll()[..], [Step::Picture(path)] if *path == files[0]));
+        assert!(files[0].exists() && !files[1].exists() && !desk.waiting());
+        // One that could not be read is said, and leaving the picker changes nothing.
+        for (missed, says) in [(1, 1), (0, 0)] {
+            desk.pick_picture();
+            *phone.1.lock().unwrap() = Some(FileNews::Picked { files: Vec::new(), missed, over: 0 });
+            let steps = desk.poll();
+            assert!(steps.len() == says && steps.iter().all(|step| matches!(step, Step::Say(_))));
+        }
+        std::fs::remove_dir_all(&phone.0).unwrap();
+    }
 }

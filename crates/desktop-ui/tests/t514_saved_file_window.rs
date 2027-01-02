@@ -1,4 +1,4 @@
-//! T514 in the window: a file saved on a computer can be opened or shown in its folder, from a row under the status line and
+//! T514 in the window: a file saved on a computer can be opened or shown in its folder, from the corner that names it and
 //! from the Ctrl+K box. A file the app does not open says so and has no Open.
 #![allow(clippy::unwrap_used)]
 
@@ -100,6 +100,35 @@ fn a_saved_file_is_opened_or_shown_in_its_folder() {
     h.run();
     h.state_mut().take_actions();
     assert_eq!(command(&mut h, "Open the file you saved last"), [], "somebody else may sign in here");
+}
+
+/// A save moves nothing in a wide window, however long the file's name is, and covers nothing of the message box.
+#[test]
+fn a_save_moves_nothing_in_a_wide_window() {
+    let mut h = window([1000.0, 640.0]);
+    let place = |h: &Harnessed| (h.get_by_label("Message").rect(), h.get_by_label("Search").rect());
+    let before = place(&h);
+    let name = format!("{}.pdf", "minutes of the meeting about the roof ".repeat(5));
+    for opens in [true, false] {
+        saved(&mut h, &name, opens);
+        assert_eq!(place(&h), before);
+        let attach = h.get_by_label("Attach file").rect();
+        assert!(h.get_by_label(&name).rect().right() < attach.left(), "the name is cut short");
+        for part in ["Show in folder,", "Close,"] {
+            let button = h.get_by_label(&format!("{part} {name}")).rect();
+            assert!(button.right() < attach.left() && button.width() > button.height(), "{part} {button:?} {attach:?}");
+        }
+    }
+    // The words go after a while. What can be done with the file stays until it is put away.
+    for _ in 0..30 {
+        let time = h.ctx.time();
+        h.input_mut().time = Some(time + 1.0);
+        h.step();
+    }
+    assert_eq!(h.state().announcement(), None);
+    assert_eq!(place(&h), before);
+    press(&mut h, &format!("Close, {name}"));
+    assert!(h.query_by_label(&format!("Show in folder, {name}")).is_none());
 }
 
 #[test]

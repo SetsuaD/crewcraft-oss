@@ -1,11 +1,13 @@
 //! The calendar file of an invitation (RFC 5545), which a guest's calendar shows as a meeting to accept or decline.
 //! Task T370h. And the calendar file a member puts in a calendar of their own (T532).
 //!
-//! Owns: writing them: one event, whose id stays the same while its sequence number follows the meeting's version, so that
+//! Owns: writing them: an event for each meeting, whose id stays the same while its sequence number follows the meeting's version, so that
 //! a change or a cancellation replaces the entry the guest already has. Times are in UTC and every calendar shows them in
 //! its reader's own zone.
 //!
 //! Called by: `message`, the app's `meeting_file`, and later its Invite guests. Calls: `invitation` for the checks.
+
+use std::collections::BTreeMap;
 
 use std::fmt::Write;
 
@@ -28,13 +30,15 @@ pub fn ics(invitation: &Invitation, method: Method) -> Result<String, Invitation
         Method::Request => ("REQUEST", "CONFIRMED"),
         Method::Cancel => ("CANCEL", "CANCELLED"),
     };
-    let mut out = begin(meeting, &invitation.uid_domain, &times, method, status);
+    let mut out = begin(method);
+    event(&mut out, meeting, &invitation.uid_domain, &times, status);
     push(&mut out, &format!("DESCRIPTION:{}", escape(&format!("{}\n\n{}", invitation.message, invitation.link))));
     push(&mut out, &format!("URL:{}", invitation.link));
     push(&mut out, &format!("ORGANIZER{}", person(&invitation.organizer)));
     for guest in &invitation.guests {
         push(&mut out, &format!("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE{}", person(guest)));
     }
+    push(&mut out, "END:VEVENT");
     Ok(end(out))
 }
 
@@ -42,44 +46,74 @@ pub fn ics(invitation: &Invitation, method: Method) -> Result<String, Invitation
 /// asks nobody for an answer. The agenda is in it, for the member can read it; who else is in the room is not, and no way in
 /// for guests is. `uid_domain` is the server's DNS name.
 pub fn entry(meeting: &Meeting, place: &str, uid_domain: &str, stamp_ms: u64) -> Result<String, InvitationError> {
+    entries(std::slice::from_ref(meeting), place, &BTreeMap::new(), uid_domain, stamp_ms)
+}
+
+/// The same for several meetings of one room, such as those of a series (T646): an entry for each, with an id of its own, because
+/// each can be changed or cancelled alone. `venues` are the places to meet that they have (T648), by their ids.
+pub fn entries(
+    meetings: &[Meeting],
+    place: &str,
+    venues: &BTreeMap<u64, String>,
+    uid_domain: &str,
+    stamp_ms: u64,
+) -> Result<String, InvitationError> {
     if !link::is_host(uid_domain) {
         return Err(InvitationError::BadDomain);
     }
-    let mut out = begin(meeting, uid_domain, &times(meeting, stamp_ms)?, "PUBLISH", "CONFIRMED");
-    push(&mut out, &format!("LOCATION:{}", escape(&format!("CrewCraft, {place}"))));
-    let about = [meeting.agenda.trim(), "Join from the Calendar in CrewCraft."];
-    let about: Vec<&str> = about.into_iter().filter(|text| !text.is_empty()).collect();
-    push(&mut out, &format!("DESCRIPTION:{}", escape(&about.join("\n\n"))));
+    let mut out = begin("PUBLISH");
+    for meeting in meetings {
+        event(&mut out, meeting, uid_domain, &times(meeting, stamp_ms)?, "CONFIRMED");
+        let online = format!("CrewCraft, {place}");
+        let location = venues.get(&meeting.id).map_or(online.clone(), |venue| format!("{venue} ({online})"));
+        push(&mut out, &format!("LOCATION:{}", escape(&location)));
+        let about = [meeting.agenda.trim(), "Join from the Calendar in CrewCraft."];
+        let about: Vec<&str> = about.into_iter().filter(|text| !text.is_empty()).collect();
+        push(&mut out, &format!("DESCRIPTION:{}", escape(&about.join("\n\n"))));
+        push(&mut out, "END:VEVENT");
+    }
     Ok(end(out))
 }
 
 /// A name for the calendar file of a meeting with this title, which every system takes.
 pub fn file_name(title: &str) -> String {
-    let keep = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
-    let title: String = title.chars().take(MAX_TITLE_IN_NAME).map(keep).collect();
-    format!("Meeting {}.ics", title.trim())
+    format!("Meeting {}.ics", in_name(title))
 }
 
-/// The file up to what differs between an invitation and an entry of one's own.
-fn begin(meeting: &Meeting, uid_domain: &str, times: &Checked, method: &str, status: &str) -> String {
+/// The same for the email that invites to it.
+pub fn mail_name(title: &str) -> String {
+    format!("Invitation {}.eml", in_name(title))
+}
+
+fn in_name(title: &str) -> String {
+    let keep = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
+    let title: String = title.chars().take(MAX_TITLE_IN_NAME).map(keep).collect();
+    title.trim().to_owned()
+}
+
+/// The file up to its first meeting.
+fn begin(method: &str) -> String {
     let mut out = String::new();
     for line in ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CrewCraft//CrewCraft//EN"] {
         push(&mut out, line);
     }
     push(&mut out, &format!("METHOD:{method}"));
-    push(&mut out, "BEGIN:VEVENT");
-    push(&mut out, &format!("UID:meeting-{}@{uid_domain}", meeting.id));
-    push(&mut out, &format!("SEQUENCE:{}", meeting.version));
-    push(&mut out, &format!("STATUS:{status}"));
-    push(&mut out, &format!("DTSTAMP:{}", utc(times.stamp)));
-    push(&mut out, &format!("DTSTART:{}", utc(times.start)));
-    push(&mut out, &format!("DTEND:{}", utc(times.end)));
-    push(&mut out, &format!("SUMMARY:{}", escape(&meeting.title)));
     out
 }
 
+/// A meeting up to what differs between an invitation and an entry of one's own.
+fn event(out: &mut String, meeting: &Meeting, uid_domain: &str, times: &Checked, status: &str) {
+    push(out, "BEGIN:VEVENT");
+    push(out, &format!("UID:meeting-{}@{uid_domain}", meeting.id));
+    push(out, &format!("SEQUENCE:{}", meeting.version));
+    push(out, &format!("STATUS:{status}"));
+    push(out, &format!("DTSTAMP:{}", utc(times.stamp)));
+    push(out, &format!("DTSTART:{}", utc(times.start)));
+    push(out, &format!("DTEND:{}", utc(times.end)));
+    push(out, &format!("SUMMARY:{}", escape(&meeting.title)));
+}
+
 fn end(mut out: String) -> String {
-    push(&mut out, "END:VEVENT");
     push(&mut out, "END:VCALENDAR");
     out
 }

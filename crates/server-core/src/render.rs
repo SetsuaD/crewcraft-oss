@@ -107,7 +107,8 @@ pub fn render(text: &str) -> String {
     result
 }
 
-pub(crate) fn escape_html(s: &str) -> String {
+/// `s` as text in HTML, also inside a quoted attribute.
+pub fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

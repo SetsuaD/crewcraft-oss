@@ -8,7 +8,7 @@ mod net;
 use std::time::Duration;
 
 use crewcraft_call_media::Picture;
-use net::{Net, WIDE};
+use net::{DELAY, Net, WIDE};
 
 #[test]
 fn pictures_get_smaller_until_they_fit() {
@@ -74,4 +74,35 @@ fn a_network_that_loses_a_few_is_not_a_narrow_one() {
     net.run(15);
     net.run(5);
     assert!(net.saw(1, 0, Picture::Screen, 5).0 > 2_000, "{:?}", net.saw(1, 0, Picture::Screen, 5));
+}
+
+/// What the connection says of the voices it carried (T580).
+#[test]
+fn what_is_lost_shows_on_the_side_that_loses_it() {
+    let mut net = Net::call(2);
+    net.run(5);
+    net.people.iter_mut().for_each(|person| {
+        person.media.take_carried();
+    });
+    net.run(10);
+    for person in &mut net.people {
+        let carried = person.media.take_carried();
+        // Ten seconds of one voice.
+        assert!(carried.played > 400 && carried.missing <= 5, "{carried:?}");
+        assert!(carried.sent_lost.is_some_and(|lost| lost < 0.01), "{carried:?}");
+        assert!(carried.round_trip.is_some_and(|took| took >= DELAY && took < DELAY * 10), "{carried:?}");
+        let again = person.media.take_carried();
+        assert_eq!((again.played, again.missing, again.sent_lost, again.round_trip), (0, 0, None, None), "taken once");
+    }
+
+    // A third of what Ana sends does not arrive: she is told, and Bob hears it. What he sends is whole.
+    net.people[0].up.loses = 330;
+    net.run(3);
+    net.people.iter_mut().for_each(|person| {
+        person.media.take_carried();
+    });
+    net.run(10);
+    let [ana, bob] = [0, 1].map(|who| net.people[who].media.take_carried());
+    assert!(ana.sent_lost.is_some_and(|lost| (0.2..0.5).contains(&lost)) && ana.missing * 20 < ana.played, "{ana:?}");
+    assert!(bob.missing * 20 > bob.played && bob.sent_lost.is_some_and(|lost| lost < 0.05), "{bob:?}");
 }

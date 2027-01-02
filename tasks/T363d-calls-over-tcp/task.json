@@ -1,0 +1,37 @@
+{
+  "id": "T363d-calls-over-tcp",
+  "title": "Calls over TCP where a network lets no UDP through",
+  "crate": "crewcraft-media",
+  "files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "apps/crewcraft-media-server/src/main.rs",
+    "apps/crewcraft-media/src/config.rs",
+    "apps/crewcraft-media/src/lib.rs",
+    "apps/crewcraft-media/src/serve.rs",
+    "apps/crewcraft-media/src/streams.rs",
+    "apps/crewcraft-media/tests/t363b_media_binary.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/call_stream.rs",
+    "apps/crewcraft/src/lib.rs",
+    "crates/call-media/src/lib.rs",
+    "crates/media-pace/src/framed.rs",
+    "crates/media-pace/src/lib.rs",
+    "docs/CALLS.md",
+    "docs/CRAFT-LIBS.md",
+    "docs/SERVER.md",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "apps/crewcraft-media-server/tests/t363d_calls_over_tcp.rs",
+  "test_cmd": "cargo test -p crewcraft-media-server --test t363d_calls_over_tcp",
+  "depends_on": [
+    "T363b-media-binary",
+    "T451-call-runs"
+  ],
+  "spec": "Some networks let no UDP out, and there a call had no sound. With `tcp-listen` in media.toml the media server also takes a call's media over TCP, as ICE over TCP (RFC 6544) with the framing of RFC 4571, and names the address in its answer. An app that is not through on UDP after 1.5 seconds connects there; ICE prefers UDP. Nobody gets a byte before a session took their first datagram; strangers are cut off, limited in number and in time; a connection ends 30 seconds after its session. What a connection has no room for is lost a whole datagram at a time. Off by default. Apps from before this ignore the address.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md"
+  ]
+}

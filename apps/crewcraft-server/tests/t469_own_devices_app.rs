@@ -24,8 +24,8 @@ use crewcraft::worker::{Browser, WorkerConfig};
 use crewcraft_bootstrap::{Environment, ExternalEnrollment};
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_desktop_ui::{Action, Update};
-use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
+use crewcraft_enroll::{EnrollmentCode, InvitationLink, SignInWay};
 use crewcraft_oidc::{Key, parse_jwks};
 use crewcraft_proto::handshake::ServerSide;
 use crewcraft_proto::request::{FEATURE_LIST_ROOMS, FEATURE_MORE};
@@ -285,8 +285,12 @@ fn office(features: u32) -> Office {
         }));
         app
     };
-    let desk = device(1, Duration::from_millis(50));
+    let mut desk = device(1, Duration::from_millis(50));
     let phone = device(2, Duration::from_millis(50));
+    // Their first device is asked again now that there is another (task T630).
+    poll_until(&mut desk, "the sign-in form", |update| matches!(update, Update::SignedOut));
+    desk.act(Action::SignInExternal { email: ALICE.into() });
+    poll_until(&mut desk, "sign-in", |update| matches!(update, Update::SignedIn { .. }));
     Office { desk, phone, told, _running: running, _scratch: scratch }
 }
 
@@ -319,6 +323,17 @@ fn the_app_lists_devices_and_the_one_signed_out_from_another_asks_to_sign_in() {
     poll_until(&mut desk, "the refusal", |update| matches!(update, Update::OwnDevicesFailed(why) if why.contains("you are using")));
     ask(&mut desk, Command::EndDevice { end: EndDevice::Remove(other) });
     assert_eq!(list(&mut desk).last().map(|device| device.number), Some(this));
+}
+
+#[test]
+fn whom_the_organization_signs_in_gets_a_link_for_another_device_without_a_code() {
+    let Office { mut desk, _running, _scratch, .. } = office(FEATURE_LIST_ROOMS | FEATURE_MORE);
+    ask(&mut desk, Command::InviteDevice { code: None });
+    let updates = poll_until(&mut desk, "the link", |update| matches!(update, Update::DeviceInvited(_)));
+    let Some(Update::DeviceInvited(Ok(invited))) = updates.into_iter().next_back() else { panic!("no link") };
+    let link = InvitationLink::parse(&invited.link).unwrap();
+    assert_eq!(link.signin(), Some(SignInWay::Organization));
+    assert_eq!(link.server_name(), SERVER_NAME);
 }
 
 #[test]

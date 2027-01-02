@@ -15,6 +15,7 @@ use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_desktop_ui::pasted::{self, ColorImage};
 use crewcraft_proto::request::MAX_CHUNK;
 use crewcraft_ui_model::Transfer;
+use crewcraft_ui_model::library::Put;
 use sha2::{Digest, Sha256};
 
 use crate::chat_session::ChatError;
@@ -23,7 +24,7 @@ use crate::signed_in::{FileOpError, SignedInSession, Uploaded};
 
 /// The first part of a file, in bytes. Later ones are larger while they pass quickly and smaller while they pass slowly:
 /// nothing else is sent before a part is through.
-const FIRST_PART: usize = 64 * 1024;
+pub(crate) const FIRST_PART: usize = 64 * 1024;
 const LEAST_PART: usize = 16 * 1024;
 const QUICK: Duration = Duration::from_millis(250);
 const SLOW: Duration = Duration::from_secs(1);
@@ -188,6 +189,27 @@ pub(crate) enum From {
     Copy(OwnCopy),
     /// A picture that is no file yet (task T472), and the name it gets.
     Picture(String, Arc<ColorImage>),
+    /// A file only this app has, such as a voice message (task T567), and the name it gets.
+    Bytes(String, Vec<u8>),
+}
+
+impl From {
+    /// What the file is called.
+    pub(crate) fn name(&self) -> String {
+        match self {
+            Self::Path(path) | Self::Copy(OwnCopy(path)) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            Self::Picture(name, _) | Self::Bytes(name, _) => name.clone(),
+        }
+    }
+}
+
+/// What an upload is for: a message in the room, or, with `put`, its library.
+#[derive(Clone)]
+pub(crate) struct For {
+    pub(crate) room: String,
+    pub(crate) put: Option<Put>,
+    /// What the file is called.
+    pub(crate) name: String,
 }
 
 /// What every transfer that is shown has.
@@ -206,18 +228,14 @@ impl Shown {
 
 struct UploadJob {
     shown: Shown,
-    room: String,
+    to: For,
     from: From,
     under_way: Option<Upload>,
 }
 
 impl UploadJob {
     fn transfer(&self) -> Option<Transfer> {
-        let name = match &self.from {
-            From::Path(path) | From::Copy(OwnCopy(path)) => path.file_name().unwrap_or_default().to_string_lossy(),
-            From::Picture(name, _) => name.into(),
-        };
-        self.shown.transfer(&name, false, self.under_way.as_ref().map(Upload::progress))
+        self.shown.transfer(&self.to.name, false, self.under_way.as_ref().map(Upload::progress))
     }
 
     fn step(&mut self, session: &mut SignedInSession, most: usize) -> Result<Option<Uploaded>, FileOpError> {
@@ -225,10 +243,11 @@ impl UploadJob {
             return upload.part(session, most);
         }
         self.under_way = Some(match &self.from {
-            From::Path(path) | From::Copy(OwnCopy(path)) => Upload::begin_at(session, &self.room, path)?,
+            From::Bytes(name, file) => Upload::begin(session, &self.to.room, name.clone(), Box::new(io::Cursor::new(file.clone())))?,
+            From::Path(path) | From::Copy(OwnCopy(path)) => Upload::begin_at(session, &self.to.room, path)?,
             From::Picture(name, picture) => {
                 let file = pasted::png(picture).ok_or(FileOpError::Local(io::ErrorKind::InvalidData))?;
-                Upload::begin(session, &self.room, name.clone(), Box::new(io::Cursor::new(file)))?
+                Upload::begin(session, &self.to.room, name.clone(), Box::new(io::Cursor::new(file)))?
             }
         });
         Ok(None)
@@ -263,7 +282,7 @@ impl SaveJob {
 /// What came of a transfer.
 pub(crate) enum Outcome {
     Uploaded {
-        room: String,
+        to: For,
         file: Uploaded,
     },
     Saved(PathBuf),
@@ -272,10 +291,10 @@ pub(crate) enum Outcome {
         file: [u8; 16],
         bytes: Vec<u8>,
     },
-    /// And the room the file was for, if it was one to send and will not be sent.
+    /// And what the file was for, if it was one to send and will not be sent.
     Failed {
         error: FileOpError,
-        not_added: Option<String>,
+        not_added: Option<For>,
     },
 }
 
@@ -319,9 +338,11 @@ impl Default for Transfers {
 }
 
 impl Transfers {
-    pub(crate) fn upload(&mut self, room: String, from: From) {
+    /// For a message in `room`, or, with `put`, for its library.
+    pub(crate) fn upload(&mut self, room: String, put: Option<Put>, from: From) {
         let shown = self.new_one();
-        self.uploads.push_back(UploadJob { shown, room, from, under_way: None });
+        let to = For { room, put, name: from.name() };
+        self.uploads.push_back(UploadJob { shown, to, from, under_way: None });
     }
 
     /// With no `to`, a new file called `name` in the Downloads folder.
@@ -346,15 +367,15 @@ impl Transfers {
         self.previews.clear();
     }
 
-    /// Give up the one shown as `id`. The room it was for, if it was one to send.
-    pub(crate) fn stop(&mut self, id: u64, session: Option<&mut SignedInSession>) -> Option<String> {
+    /// Give up the one shown as `id`. What it was for, if it was one to send.
+    pub(crate) fn stop(&mut self, id: u64, session: Option<&mut SignedInSession>) -> Option<For> {
         self.saves.retain(|job| job.shown.id != id);
         let at = self.uploads.iter().position(|job| job.shown.id == id)?;
         let job = self.uploads.remove(at)?;
         if let (Some(upload), Some(session)) = (&job.under_way, session) {
             upload.cancel(session);
         }
-        Some(job.room)
+        Some(job.to)
     }
 
     /// The files on their way that take a while, if that changed.
@@ -384,7 +405,7 @@ impl Transfers {
         let done = match kind {
             Kind::Upload => {
                 let job = self.uploads.front_mut()?;
-                job.step(session, most).map(|done| done.map(|file| Outcome::Uploaded { room: job.room.clone(), file }))
+                job.step(session, most).map(|done| done.map(|file| Outcome::Uploaded { to: job.to.clone(), file }))
             }
             Kind::Save => self.saves.front_mut()?.step(session, most).map(|done| done.map(Outcome::Saved)),
             Kind::Preview => {
@@ -407,7 +428,7 @@ impl Transfers {
             }
             Err(error) => {
                 self.lost = 0;
-                let not_added = self.uploads.front().filter(|_| matches!(kind, Kind::Upload)).map(|job| job.room.clone());
+                let not_added = self.uploads.front().filter(|_| matches!(kind, Kind::Upload)).map(|job| job.to.clone());
                 match (kind, self.previews.front()) {
                     // A preview that cannot be fetched is shown as the file chip it already is.
                     (Kind::Preview, Some(job)) => Outcome::Preview { file: job.file, bytes: Vec::new() },
@@ -429,7 +450,7 @@ fn is_lost(error: &FileOpError) -> bool {
 }
 
 /// How large a part is to be after one of `part` bytes that took `took`.
-fn next_part(part: usize, took: Duration) -> usize {
+pub(crate) fn next_part(part: usize, took: Duration) -> usize {
     if took < QUICK {
         (part * 2).min(MAX_CHUNK)
     } else if took > SLOW {

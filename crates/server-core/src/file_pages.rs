@@ -1,40 +1,29 @@
 //! The files in a person's rooms, page after page (task T493; wire: `crewcraft_proto::file_pages`).
 //!
-//! Owns: `DurableServer::find_files`, called by `connection.rs`. Which files there are comes from the durable server and,
+//! Owns: `DurableServer::find_files`, called by `connection.rs`, and what a search over libraries (`library`) does the same way. Which files there are comes from the durable server and,
 //! for an archive, from `import`.
+
+use std::collections::HashMap;
 
 use crewcraft_proto::file_pages::{Ask, Kind, MAX_PAGE, PagedFile, Place};
 use crewcraft_proto::find::Place as Message;
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_FILE_NAME};
 
-use crate::durable::{DurableServer, clip};
+use crate::durable::{DurableServer, StoredFile, clip};
 
 impl DurableServer {
     /// The stored files `ask` is about on the messages in the rooms `user` is in now, those of the newest message first, and
     /// whether there are more. A room the person is not in is as one that does not exist: it has no files.
     pub fn find_files(&self, user: &str, ask: &Ask) -> (Vec<PagedFile>, bool) {
         let text = ask.text.trim().to_lowercase();
-        let mut rooms: Vec<String> = self.server.rooms_of(user).into_iter().map(|room| room.slug).collect();
-        rooms.retain(|slug| slug.len() <= MAX_NAME && ask.room.as_ref().is_none_or(|only| only == slug));
-        let directs = crate::direct::among(&self.server, user, rooms.clone());
-        // The rooms, and whether what a room is called has the words: then all its files do.
-        let named = |slug: &String| {
-            let person = directs.iter().find(|direct| direct.room == *slug).map(|direct| direct.person.as_str()).filter(|person| !person.is_empty());
-            person.or_else(|| self.server.room_name(slug)).unwrap_or(slug).to_lowercase().contains(&text)
-        };
-        let rooms: std::collections::HashMap<&str, bool> = rooms.iter().map(|slug| (slug.as_str(), named(slug))).collect();
+        let rooms = self.rooms_named(user, ask.room.as_deref(), &text);
 
         let mut files = Vec::new();
         let mut look_at = |slug: &str, cursor: u64, nth: usize, file: [u8; 16], name: Option<&str>| {
             let (Some(&in_named), Some(stored)) = (rooms.get(slug), self.files.get(&file)) else { return };
             let name = name.unwrap_or(&stored.name);
-            let wanted = match ask.kind {
-                Kind::All => true,
-                Kind::Images => stored.image.is_some() || named_as_picture(name),
-                Kind::Documents => !(stored.image.is_some() || named_as_picture(name)),
-            };
-            if !wanted || name.is_empty() {
+            if name.is_empty() || !is_of(ask.kind, stored, name) {
                 return;
             }
             // An imported file was stored by whoever ran the import: its message says who sent it.
@@ -64,6 +53,29 @@ impl DurableServer {
         let more = files.len() > MAX_PAGE;
         files.truncate(MAX_PAGE);
         (files, more)
+    }
+
+    /// The rooms `user` is in now, or `only` that one, and whether what a room is called for them has `text`, which is in lower
+    /// case: then all its files do.
+    pub(crate) fn rooms_named(&self, user: &str, only: Option<&str>, text: &str) -> HashMap<String, bool> {
+        let mut rooms: Vec<String> = self.server.rooms_of(user).into_iter().map(|room| room.slug).collect();
+        rooms.retain(|slug| slug.len() <= MAX_NAME && only.is_none_or(|only| only == slug));
+        let directs = crate::direct::among(&self.server, user, rooms.clone());
+        let named = |slug: &str| {
+            let person = directs.iter().find(|direct| direct.room == slug).map(|direct| direct.person.as_str()).filter(|person| !person.is_empty());
+            person.or_else(|| self.server.room_name(slug)).unwrap_or(slug).to_lowercase().contains(text)
+        };
+        rooms.into_iter().map(|slug| (named(&slug), slug)).map(|(named, slug)| (slug, named)).collect()
+    }
+}
+
+/// Whether a file called `name` is of this kind.
+pub(crate) fn is_of(kind: Kind, stored: &StoredFile, name: &str) -> bool {
+    let picture = || stored.image.is_some() || named_as_picture(name);
+    match kind {
+        Kind::All => true,
+        Kind::Images => picture(),
+        Kind::Documents => !picture(),
     }
 }
 

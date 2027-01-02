@@ -19,7 +19,7 @@
 //! is saved. If enrollment fails the folder is removed again, so the command can be repeated as typed.
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,16 +27,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crewcraft_enroll::InvitationLink;
 use crewcraft_enroll::place_link::PlaceLink;
 use crewcraft_proto::linked_room::LinkedRoom;
+use crewcraft_proto::look_into::{Ask, Page, SomeMessage, SomeRoom};
+use crewcraft_proto::service_post::FileOf;
 use crewcraft_proto::service_read::ReadPage;
+use crewcraft_proto::service_rooms::OwnRoom;
+use crewcraft_proto::suggestions::{Suggest, Told};
+use sha2::{Digest, Sha256};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
+use crate::connect::Transport;
 use crate::device::{DeviceError, NewDevice, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
 use crate::enroll_client::{EnrollmentError, ExchangeProblem};
 use crate::lab_client::LabError;
+use crate::mail_text::Attached;
 use crate::renewal::SavedCertificate;
 use crate::server_endpoint::ServerEndpoint;
-use crate::service_link::{LinkError, ServiceLink};
+use crate::service_link::{Attach, LinkError, ServiceLink};
 use crate::worker::CertificateKeeper;
 
 /// The one record's name in a service's store folder.
@@ -54,12 +61,17 @@ const ERR_BAD_REQUEST: u16 = 1;
 /// for another text; the key is not 1 to 64 printable characters without a space. And a notice: nobody with that
 /// address has an account; a room cannot have that name; the service has no more rooms to make for that person. And a
 /// reply: no such message, or not one the service may read. And a read: the position is past the room's last change.
-const E_NO_SUCH_ROOM: u16 = 1;
-const E_RATE_LIMITED: u16 = 2;
-const E_NOT_ALLOWED: u16 = 3;
-const E_BAD_TEXT: u16 = 4;
+pub(crate) const E_NO_SUCH_ROOM: u16 = 1;
+pub(crate) const E_RATE_LIMITED: u16 = 2;
+pub(crate) const E_NOT_ALLOWED: u16 = 3;
+pub(crate) const E_BAD_TEXT: u16 = 4;
 const E_NO_SUCH_MESSAGE: u16 = 5;
-const E_CONFLICT: u16 = 13;
+/// And a file of a post (task T635): its name or its size is not one a file can have; the server keeps no files; the
+/// service's files take all the space they may.
+pub(crate) const E_BAD_FILE: u16 = 6;
+pub(crate) const E_NO_STORAGE: u16 = 7;
+pub(crate) const E_OVER_QUOTA: u16 = 12;
+pub(crate) const E_CONFLICT: u16 = 13;
 const E_PAST_END: u16 = 17;
 const E_BAD_KEY: u16 = 26;
 const E_NO_SUCH_PERSON: u16 = 20;
@@ -67,6 +79,8 @@ const E_BAD_NAME: u16 = 21;
 const E_TOO_MANY_ROOMS: u16 = 22;
 /// And a record's room: it has no space for the people named.
 const E_ROOM_FULL: u16 = 25;
+/// And a suggestion: that person has as many as can wait.
+const E_TOO_MANY_WAITING: u16 = 29;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
@@ -102,14 +116,20 @@ pub enum ServiceError {
     ReadText(io::ErrorKind),
     /// The text to post is longer than one message holds.
     TextTooLong,
+    /// The file to attach that was named here in the list, from 1, could not be read. Nothing was posted.
+    ReadFile(usize, io::ErrorKind),
     /// The server refused to show the room, with its code.
     NotRead(u16),
+    /// The server refused to show a room the service need not be in, or their list, with its code (task T554).
+    NotLooked(u16),
     /// The server refused a record's room, with its code. Nothing changed.
     NoRoom(u16),
     /// The answer to a record's room was lost, so it may or may not be made: ask again.
     RoomUnknown(LinkError),
     /// The server refused the post, with its code. Nothing was posted.
     NotPosted(u16),
+    /// The server refused a suggestion, or taking one back, with its code (task T553). Nothing changed.
+    NotSuggested(u16),
     /// The post's answer was lost, so it may or may not be in the room: post again with the same key and text.
     PostUnknown(LinkError),
 }
@@ -180,6 +200,11 @@ impl fmt::Display for ServiceError {
                  read from 0 and compare with what you have",
             ),
             Self::NotRead(code) => write!(f, "the server refused to show the room (code {code})"),
+            Self::NotLooked(E_NOT_ALLOWED) => {
+                f.write_str("the service may not read rooms it is not in; the server's owner lets it with crewcraft-server service-look")
+            }
+            Self::NotLooked(E_NO_SUCH_ROOM) => f.write_str("there is no such room, or it is a direct message"),
+            Self::NotLooked(code) => write!(f, "the server refused to show it (code {code})"),
             Self::NoRoom(E_RATE_LIMITED) => f.write_str("nothing changed: the service asked for too much in a short time; try again in a moment"),
             Self::NoRoom(E_NOT_ALLOWED) => f.write_str("nothing changed: the people in that record's room took the service out of it"),
             Self::NoRoom(E_NO_SUCH_PERSON) => {
@@ -202,7 +227,9 @@ impl fmt::Display for ServiceError {
             ),
             Self::NotPosted(E_RATE_LIMITED) => f.write_str("nothing was posted: the service posted too much in a short time; try again in a moment"),
             Self::NotPosted(E_NOT_ALLOWED) => f.write_str(
-                "nothing was posted: the room takes no posts from this service. For a notice: the person took the service out of that room. \
+                "nothing was posted: the room takes no posts from this service, or lets it only suggest messages (crewcraft-server service-post). \
+                 For a notice: the person took the service out of that room. \
+                 For a direct message: so did they, or people may not write to this service (crewcraft-server service-direct). \
                  For a reply: the service may not read the room",
             ),
             Self::NotPosted(E_NO_SUCH_PERSON) => {
@@ -217,8 +244,35 @@ impl fmt::Display for ServiceError {
                 "nothing was posted: that key was already used for another message. A key names one message; use a new key for a \
                  new message",
             ),
+            Self::NotPosted(E_BAD_FILE) => f.write_str(
+                "nothing was posted: the server does not take one of the files. It must not be empty nor larger than 100 MB, and its name must \
+                 not be longer than 255 bytes",
+            ),
+            Self::NotPosted(E_NO_STORAGE) => f.write_str("nothing was posted: the server could not store the files"),
+            Self::NotPosted(E_OVER_QUOTA) => f.write_str("nothing was posted: the service's files take all the space one account may use"),
+            Self::ReadFile(number, kind) => write!(f, "nothing was posted: file {number} of those named could not be read ({kind})"),
+            Self::Link(LinkError::File(kind)) => write!(f, "nothing was posted: a file could not be read, or was changed while it was sent ({kind})"),
             Self::NotPosted(E_BAD_KEY) => f.write_str("nothing was posted: a key is 1 to 64 printable characters, with no space"),
             Self::NotPosted(code) => write!(f, "nothing was posted: the server refused (code {code})"),
+            Self::NotSuggested(E_NOT_ALLOWED) => f.write_str(
+                "nothing was suggested: the service and that person have no direct message. One of them writes to the other first \
+                 (crewcraft service direct), and it ends when the person takes the service out",
+            ),
+            Self::NotSuggested(E_NO_SUCH_ROOM) => f.write_str("nothing was suggested: there is no such room, or the service is not in it"),
+            Self::NotSuggested(E_NO_SUCH_PERSON) => f.write_str("nothing was suggested: that person cannot write in that room"),
+            Self::NotSuggested(E_NO_SUCH_MESSAGE) => f.write_str(
+                "nothing changed: there is no such message to answer, or not one the service may read; or no such suggestion waits any more",
+            ),
+            Self::NotSuggested(E_TOO_MANY_WAITING) => f.write_str("nothing was suggested: as many suggestions as can already wait for that person"),
+            Self::NotSuggested(E_CONFLICT) => {
+                f.write_str("nothing was suggested: that key was already used for another suggestion. A key names one; use a new key for a new one")
+            }
+            Self::NotSuggested(E_BAD_TEXT) => f.write_str("nothing was suggested: the text is empty or too long for one message"),
+            Self::NotSuggested(E_BAD_KEY) => f.write_str("nothing was suggested: a key is 1 to 64 printable characters, with no space"),
+            Self::NotSuggested(E_RATE_LIMITED) => {
+                f.write_str("nothing was suggested: the service did too much in a short time; try again in a moment")
+            }
+            Self::NotSuggested(code) => write!(f, "nothing changed: the server refused (code {code})"),
             Self::PostUnknown(error) => write!(
                 f,
                 "the server's answer was lost ({error:?}), so the message may or may not be in the room: run the same command again, with the \
@@ -276,6 +330,11 @@ pub fn enroll(link: &InvitationLink, store_dir: &Path, device_name: &str, timeou
 /// Open the connection of the service whose record `enroll` saved in `store_dir`. `timeout` bounds everything done
 /// over it afterwards. The server answers only while it admits the device.
 pub fn connect(store_dir: &Path, timeout: Duration) -> Result<ServiceLink<impl Read + Write + use<>>, ServiceError> {
+    open(store_dir, timeout)
+}
+
+/// As `connect`, for a caller that goes on with the connection and sets its deadline anew (`service_news`).
+pub(crate) fn open(store_dir: &Path, timeout: Duration) -> Result<ServiceLink<Transport>, ServiceError> {
     let device = load(store_dir)?;
     let identity = device.identity().map_err(ServiceError::Device)?;
     let mut transport = device.endpoint().connect(identity).map_err(ServiceError::Connect)?.transport;
@@ -361,7 +420,7 @@ pub fn keep_certificate<S: Read + Write>(store_dir: &Path, link: &mut ServiceLin
     }
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|now| i64::try_from(now.as_secs()).ok()).unwrap_or(0)
 }
 
@@ -398,6 +457,68 @@ pub fn post_keeping(store_dir: &Path, room: &str, key: &str, text: &str, timeout
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.post(room, key, text))
 }
 
+/// As `post_keeping`, with the files at `paths` (task T635), each under its own name. The key then stands for the text and
+/// the files. `timeout` is for each step, not for all of a large file. Without files it is `post_keeping`.
+pub fn post_files_keeping(
+    store_dir: &Path,
+    room: &str,
+    key: &str,
+    text: &str,
+    paths: &[PathBuf],
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
+    if paths.is_empty() {
+        return post_keeping(store_dir, room, key, text, timeout);
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for (path, number) in paths.iter().zip(1..) {
+        files.push(read_file(path).map_err(|error| ServiceError::ReadFile(number, error.kind()))?);
+    }
+    let mut files: Vec<_> = files.iter_mut().map(|(of, size, file)| Attach { of: of.clone(), size: *size, source: file }).collect();
+    post_all_keeping(store_dir, room, key, text, &mut files, timeout)
+}
+
+/// As `post_files_keeping`, with files that are in memory.
+pub(crate) fn post_attached_keeping(
+    store_dir: &Path,
+    room: &str,
+    key: &str,
+    text: &str,
+    files: &[Attached],
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
+    if files.is_empty() {
+        return post_keeping(store_dir, room, key, text, timeout);
+    }
+    let of = |file: &Attached| FileOf { name: file.name.clone(), sha256: Sha256::digest(&file.bytes).into() };
+    let mut sources: Vec<_> = files.iter().map(|file| io::Cursor::new(&file.bytes)).collect();
+    let mut files: Vec<_> =
+        files.iter().zip(&mut sources).map(|(file, source)| Attach { of: of(file), size: file.bytes.len() as u64, source }).collect();
+    post_all_keeping(store_dir, room, key, text, &mut files, timeout)
+}
+
+fn post_all_keeping(
+    store_dir: &Path,
+    room: &str,
+    key: &str,
+    text: &str,
+    files: &mut [Attach<'_>],
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
+    posted_keeping(store_dir, open(store_dir, timeout)?, |link| {
+        link.post_files(room, key, text, files, &mut |stream| stream.sock.set_deadline(Instant::now() + timeout))
+    })
+}
+
+/// The file at `path`: what it is, its size, and the file itself.
+fn read_file(path: &Path) -> io::Result<(FileOf, u64, File)> {
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or(io::ErrorKind::InvalidInput)?.to_owned();
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let size = io::copy(&mut file, &mut hasher)?;
+    Ok((FileOf { name, sha256: hasher.finalize().into() }, size, file))
+}
+
 /// Post `text` for `person` as the service whose record is in `store_dir`, in their own room `room_name`, once for
 /// `key`. The server makes the room if the service has none of that name for them.
 pub fn notify(store_dir: &Path, person: &str, room_name: &str, key: &str, text: &str, timeout: Duration) -> Result<Posted, ServiceError> {
@@ -416,6 +537,12 @@ pub fn notify_keeping(
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.notify(person, room_name, key, text))
 }
 
+/// Post `text` in the direct message of the service whose record is in `store_dir` and `person`, once for `key` (task
+/// T552). Then `keep_certificate`, as `post_keeping`.
+pub fn direct_keeping(store_dir: &Path, person: &str, key: &str, text: &str, timeout: Duration) -> Result<(Posted, Certificate), ServiceError> {
+    posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.direct(person, key, text))
+}
+
 /// Post `text` in `room` as the service whose record is in `store_dir`, quoting the message at `quoted`, once for `key`
 /// (task T622b). The service must be allowed to read the room. Then `keep_certificate`, as `post_keeping`.
 pub fn reply_keeping(
@@ -427,6 +554,26 @@ pub fn reply_keeping(
     timeout: Duration,
 ) -> Result<(Posted, Certificate), ServiceError> {
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.reply(room, quoted, key, text))
+}
+
+/// Suggest a message to a person as the service whose record is in `store_dir`, once for its key (task T553): only the
+/// person sends it. Then `keep_certificate`, as `post_keeping`.
+pub fn suggest_keeping(store_dir: &Path, suggest: Suggest, timeout: Duration) -> Result<(Posted, Certificate), ServiceError> {
+    posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.suggest(suggest)).map_err(|error| match error {
+        ServiceError::NotPosted(code) => ServiceError::NotSuggested(code),
+        other => other,
+    })
+}
+
+/// What became of the suggestions of the service whose record is in `store_dir`, the newest first, after taking `withdraw`
+/// back (task T553). Then `keep_certificate`.
+pub fn suggestions_keeping(store_dir: &Path, withdraw: Option<u64>, timeout: Duration) -> Result<(Vec<Told>, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let told = link.suggestions(withdraw).map_err(|error| match error {
+        LinkError::Refused(code) => ServiceError::NotSuggested(code),
+        other => ServiceError::Link(other),
+    })?;
+    Ok((told, keep_certificate(store_dir, &mut link, unix_now())))
 }
 
 /// The room of `record`, a record in another system, for the service whose record is in `store_dir`: made with `name`
@@ -485,12 +632,76 @@ fn posted_keeping<S: Read + Write>(
     match post(&mut link) {
         Ok((cursor, found)) => Ok((Posted { cursor, found }, keep_certificate(store_dir, &mut link, unix_now()))),
         Err(LinkError::Refused(code)) => Err(ServiceError::NotPosted(code)),
-        Err(LinkError::Unsendable) => Err(ServiceError::Link(LinkError::Unsendable)),
+        Err(error @ (LinkError::Unsendable | LinkError::File(_))) => Err(ServiceError::Link(error)),
         Err(error) => Err(ServiceError::PostUnknown(error)),
     }
 }
 
-/// The record in `store_dir`. A folder that is not there is not made.
+/// The name in the certificate of the service whose record is in `store_dir` (`service:<name>`), and its server's address.
+pub(crate) fn who(store_dir: &Path) -> Result<(String, String), ServiceError> {
+    let device = load(store_dir)?;
+    Ok((subject_name(device.certificate()), device.endpoint().address().to_string()))
+}
+
+/// The rooms the service whose record is in `store_dir` is in, by short name, and then `keep_certificate` (task T551).
+pub fn rooms_keeping(store_dir: &Path, timeout: Duration) -> Result<(Vec<OwnRoom>, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let rooms = link.rooms().map_err(ServiceError::Link)?;
+    Ok((rooms, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
+/// The rooms of the server that have `words` in their name or in the address of somebody in them, the one with the newest
+/// message first, for the service whose record is in `store_dir` (task T554). Then `keep_certificate`.
+pub fn every_room_keeping(store_dir: &Path, words: &str, timeout: Duration) -> Result<(Vec<SomeRoom>, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let (mut rooms, mut after) = (Vec::new(), None);
+    loop {
+        let (Page::Rooms(page), more) = link.look(Ask::Rooms { words: words.to_owned(), after }).map_err(not_looked)? else {
+            return Err(ServiceError::Link(LinkError::Protocol));
+        };
+        after = page.last().map(|room| room.place.clone());
+        rooms.extend(page);
+        if !more || after.is_none() {
+            return Ok((rooms, keep_certificate(store_dir, &mut link, unix_now())));
+        }
+    }
+}
+
+/// What a service saw of a room it need not be in (task T554).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Looked {
+    /// The oldest first.
+    pub messages: Vec<SomeMessage>,
+    /// There are older ones that were not asked for.
+    pub older: bool,
+}
+
+/// The messages of `room` after the one at `after`, or without it the newest ones (task T554). Then `keep_certificate`.
+pub fn look_keeping(store_dir: &Path, room: &str, after: Option<u64>, timeout: Duration) -> Result<(Looked, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let (mut messages, mut before) = (Vec::new(), 0);
+    let older = loop {
+        let (Page::Messages(page), more) = link.look(Ask::Messages { room: room.to_owned(), before }).map_err(not_looked)? else {
+            return Err(ServiceError::Link(LinkError::Protocol));
+        };
+        let known = page.iter().any(|message| Some(message.cursor) <= after);
+        before = page.last().map_or(0, |oldest| oldest.cursor);
+        messages.extend(page.into_iter().filter(|message| Some(message.cursor) > after));
+        if known || !more || before == 0 || after.is_none() {
+            break known || more;
+        }
+    };
+    messages.reverse();
+    Ok((Looked { messages, older }, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
+fn not_looked(error: LinkError) -> ServiceError {
+    match error {
+        LinkError::Refused(code) => ServiceError::NotLooked(code),
+        other => ServiceError::Link(other),
+    }
+}
+
 /// `service link` (task T498): a link to `room`, or to the message at the cursor `message` in it, on the server of
 /// `store_dir`. Nothing is asked of the server: whoever opens the link finds out whether the place is there for them.
 pub fn link(store_dir: &Path, room: &str, message: Option<u64>) -> Result<String, ServiceError> {
@@ -498,6 +709,7 @@ pub fn link(store_dir: &Path, room: &str, message: Option<u64>) -> Result<String
     PlaceLink::new(device.endpoint().address(), room, message).map(|link| link.to_string()).map_err(|_| ServiceError::NoPlace)
 }
 
+/// The record in `store_dir`. A folder that is not there is not made.
 fn load(store_dir: &Path) -> Result<StoredDevice, ServiceError> {
     if !store_dir.is_dir() {
         return Err(ServiceError::NoStore);

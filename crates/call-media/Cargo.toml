@@ -10,6 +10,7 @@ publish.workspace = true
 # No audio devices and no sockets here: the caller owns both, and the clock.
 [dependencies]
 crewcraft-audio.workspace = true
+crewcraft-call-crypto.workspace = true
 crewcraft-media-crypto = { path = "../media-crypto" }
 crewcraft-media-pace = { path = "../media-pace" }
 crewcraft-sframe = { path = "../sframe" }

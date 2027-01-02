@@ -41,6 +41,7 @@ fn invitation(meeting: Meeting) -> Invitation {
         message: "Looking forward to it.\nBring the drawings.".to_owned(),
         link: LINK.to_owned(),
         stamp_ms: STAMP_MS,
+        offset_seconds: 0,
     }
 }
 

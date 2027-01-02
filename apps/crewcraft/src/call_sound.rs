@@ -1,5 +1,5 @@
 //! The sound of the call this app is in (docs/CALLS.md, task T451): one thread that owns the call's media session
-//! (`crewcraft-call-media`), its UDP socket, and the microphone and speaker. The call's pictures go through the same
+//! (`crewcraft-call-media`), its UDP socket (and in `call_stream` its TCP connection), and the microphone and speaker. The call's pictures go through the same
 //! session (`call_pictures`, task T458).
 //!
 //! The worker (`worker.rs`) owns the call itself and talks to the chat server. It hands orders in with
@@ -20,12 +20,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, Cleaner, State};
+use crewcraft_proto::call_report::CallReport;
 use crewcraft_ui_model::{
     CallPicturesState, CallSoundState, CallStage, DeviceChoice, DeviceTrouble, ScreenChoice, ScreensOffered, SoundDevice, SoundDevices, SoundLink,
 };
 use zeroize::Zeroizing;
 
 use crate::call_pictures::{CallCamera, CallScreen, Pictures};
+use crate::call_report::Stay;
+use crate::call_stream::Stream;
 
 /// The length of one frame.
 const FRAME: Duration = Duration::from_millis(20);
@@ -89,6 +92,8 @@ pub trait CallDevices: Send + Sync {
     }
     /// A call that uses the devices begins (before the first one opens) or is over (after the last one closed).
     fn in_call(&self, _on: bool) {}
+    /// A voice message is recorded from now on (before the microphone opens), or no longer (task T567).
+    fn recording(&self, _on: bool) {}
     /// Whether the person chooses among them in the app; otherwise the system's own controls do.
     fn chosen_here(&self) -> bool {
         true
@@ -260,6 +265,8 @@ pub enum Report {
 pub struct CallSound {
     orders: Option<Sender<Order>>,
     thread: Option<JoinHandle<()>>,
+    /// How it goes, for the report at the end (task T580).
+    stay: Arc<Mutex<Stay>>,
 }
 
 impl CallSound {
@@ -269,9 +276,12 @@ impl CallSound {
         let (orders, queue) = mpsc::channel();
         let now = Instant::now();
         let devices = desk.devices();
+        let stay = Arc::new(Mutex::new(Stay::new(now)));
         let run = Run {
             media,
+            stay: stay.clone(),
             socket: None,
+            stream: None,
             pictures: Pictures::new(desk.clone()),
             told_pictures: CallPicturesState::default(),
             desk,
@@ -294,7 +304,12 @@ impl CallSound {
             run.run(&queue);
             devices.in_call(false);
         })?;
-        Ok(Self { orders: Some(orders), thread: Some(thread) })
+        Ok(Self { orders: Some(orders), thread: Some(thread), stay })
+    }
+
+    /// How the sound of the call was until now, for whoever is out of it (task T580); `left`: by their own doing.
+    pub fn how_it_was(&self, left: bool) -> CallReport {
+        self.stay.lock().unwrap_or_else(PoisonError::into_inner).report(Instant::now(), left)
     }
 
     pub fn order(&self, order: Order) {
@@ -390,7 +405,10 @@ impl<T: ?Sized + Send + 'static> Device<T> {
 
 struct Run {
     media: CallMedia,
+    stay: Arc<Mutex<Stay>>,
     socket: Option<UdpSocket>,
+    /// The way for when UDP does not get through, if the media server has one.
+    stream: Option<Stream>,
     pictures: Pictures,
     told_pictures: CallPicturesState,
     desk: Arc<CallDesk>,
@@ -432,10 +450,14 @@ impl Run {
                 self.use_key(kid, &key);
             }
             self.receive(now);
+            if let Some(stream) = &mut self.stream {
+                stream.turn(now, &mut self.media);
+            }
             self.sound(now);
             self.pictures.turn(now, &mut self.media);
             let next = self.media.poll(now, &mut out);
             self.send(&mut out);
+            self.note(now);
             self.tell();
             thread::sleep(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), STEP));
         }
@@ -453,6 +475,10 @@ impl Run {
             Order::Answer(answer) => {
                 if self.media.accept(&answer).is_err() {
                     self.lost();
+                } else {
+                    let server = self.socket.as_ref().and_then(|socket| socket.peer_addr().ok());
+                    self.stream = server.zip(self.media.server_stream()).map(|(server, named)| Stream::new(Instant::now(), server.ip(), named));
+                    self.stay.lock().unwrap_or_else(PoisonError::into_inner).answered();
                 }
             }
             Order::Keys { kid, key, others } => {
@@ -502,12 +528,14 @@ impl Run {
         socket.set_nonblocking(true).ok()?;
         let offer = self.media.offer(socket.local_addr().ok()?, Instant::now()).ok()?;
         self.socket = Some(socket);
+        self.stream = None;
         Some(offer)
     }
 
     fn lost(&mut self) {
         if !std::mem::replace(&mut self.lost_told, true) {
             self.socket = None;
+            self.stream = None;
             (self.report)(Report::Lost);
         }
     }
@@ -528,9 +556,13 @@ impl Run {
         }
     }
 
-    fn send(&self, out: &mut Vec<crewcraft_call_media::Datagram>) {
+    fn send(&mut self, out: &mut Vec<crewcraft_call_media::Datagram>) {
         for datagram in out.drain(..) {
-            if let Some(socket) = &self.socket {
+            if datagram.stream {
+                if let Some(stream) = &mut self.stream {
+                    stream.send(&datagram);
+                }
+            } else if let Some(socket) = &self.socket {
                 let _ = socket.send(&datagram.bytes);
             }
         }
@@ -576,6 +608,14 @@ impl Run {
         }
     }
 
+    /// Note how it goes, for the person and for the report at the end of the call.
+    fn note(&mut self, now: Instant) {
+        let mut stay = self.stay.lock().unwrap_or_else(PoisonError::into_inner);
+        stay.connection(now, self.media.state() == State::Connected, || self.media.take_carried());
+        let (microphone, speaker) = (&self.microphone, &self.speaker);
+        stay.devices((microphone.open.is_some(), microphone.trouble.as_ref()), (speaker.open.is_some(), speaker.trouble.as_ref()));
+    }
+
     /// Report what changed.
     fn tell(&mut self) {
         if self.media.state() == State::Lost {
@@ -587,6 +627,7 @@ impl Run {
             microphone: self.microphone.trouble.clone(),
             speaker: self.speaker.trouble.clone(),
             speaking: self.media.speaking(),
+            poor: self.stay.lock().unwrap_or_else(PoisonError::into_inner).poor_now(),
         };
         if self.told.as_ref() != Some(&state) {
             self.told = Some(state.clone());

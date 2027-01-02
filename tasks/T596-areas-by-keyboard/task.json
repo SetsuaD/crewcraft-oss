@@ -1,0 +1,26 @@
+{
+  "id": "T596-areas-by-keyboard",
+  "title": "Activity, Saved, Files, Calls and what a search found, by keyboard",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/appearance.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/calls_page.rs",
+    "crates/desktop-ui/src/files_page.rs",
+    "crates/desktop-ui/src/find.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t596_areas_by_keyboard.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t596_areas_by_keyboard",
+  "depends_on": [
+    "T594-parts-by-key",
+    "T595-message-by-keyboard"
+  ],
+  "spec": "F6 goes from an area's button in the title bar (Activity, Calendar, Files, Saved, Calls) into the area and back, and from the open room into what a search found and back. A message opened from Saved, Files, Activity or a search has the keyboard, a reply in its thread; one that had to be loaded first does not take it from the message box. A room opened from Activity or Calls has it in the message box, but not on a phone, where that would show its keyboard. Remove from saved goes on to the next row, or the one before, or the area; Mark seen and Try again to the area. The line around what has the keyboard is clearly wider than every other in every built-in theme, with 3:1 against what it lies on, and nothing moves when it goes there.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

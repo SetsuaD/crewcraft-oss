@@ -7,7 +7,7 @@
 
 use crewcraft_client_core::find::{Ask, Found, Scope};
 use crewcraft_ui_model::Command;
-use egui::{Button, Key, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Button, Key, RichText, ScrollArea, Ui, vec2};
 
 use crate::{Action, MAX_SEARCH_BYTES, PhonePane, Return, TOUCH_TARGET, Window, author_text, live_label, shown_time};
 
@@ -105,7 +105,7 @@ impl Window {
         ui.horizontal(|ui| {
             let label = ui.label("Search messages");
             let width = (ui.available_width() - 80.0).max(80.0);
-            let words = ui.add(TextEdit::singleline(&mut self.message_query).desired_width(width)).labelled_by(label.id);
+            let words = ui.add(crate::one_line(&mut self.message_query).desired_width(width)).labelled_by(label.id);
             if std::mem::take(&mut self.find.focus_box) {
                 words.request_focus();
             }
@@ -132,6 +132,7 @@ impl Window {
         for (label, scope, room) in choices {
             let is = now.scope == scope && now.room == room;
             let button = ui.add(Button::selectable(is, label).truncate().min_size(vec2(0.0, TOUCH_TARGET)));
+            crate::focus_if(&mut self.focus_to, crate::Return::Area, &button);
             if button.clicked() && !is {
                 chosen = Some(Ask { query: now.query.clone(), scope, room, after: None });
             }
@@ -194,6 +195,9 @@ impl Window {
         if older.is_some() || again {
             self.find.failed = None;
             self.actions.push(Action::Room(Command::Find(self.find.ask.clone())));
+        }
+        if again {
+            self.focus_to = Some(crate::Return::Area);
         }
     }
 }

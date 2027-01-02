@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 
 use crewcraft_client_core::presence::{Choice, MAX_STATUS_CHARS, Presence, Shown, State};
 use crewcraft_ui_model::Command;
-use egui::{Align2, Button, Color32, Event, Id, Key, Label, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, TextWrapMode, Ui, vec2};
+use egui::{Align2, Button, Color32, Event, Id, Key, Label, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextWrapMode, Ui, vec2};
 
 use crate::appearance::Appearance;
-use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label, shown_time};
+use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, list_height, live_label, scrolled, shown_time};
 
 /// The app is told of use at most this often, in seconds.
 const USE_EVERY: f64 = 20.0;
@@ -138,6 +138,11 @@ impl Status {
     }
 
     /// What `person` shows, if that is known.
+    /// Whether the server said something of `person`, who is there or was.
+    pub(crate) fn tells_of(&self, person: &str) -> bool {
+        self.people.contains_key(&person.to_lowercase())
+    }
+
     pub(crate) fn of(&self, person: &str, me: &str) -> Option<&Shown> {
         let now = self.now.as_ref()?;
         if person.eq_ignore_ascii_case(me) {
@@ -243,10 +248,16 @@ impl Window {
     }
 
     /// The button that opens the dialog and says what others see: in the title bar, or `wide` in a phone's Account pane.
-    pub(crate) fn status_button(&mut self, ui: &mut Ui, wide: bool) {
-        let Some(own) = self.status.now.as_ref().map(|now| &now.own).filter(|_| self.status.offered) else { return };
+    /// What the button to the person's status says, once the status is known.
+    pub(crate) fn status_button_text(&self) -> Option<String> {
+        let own = self.status.now.as_ref().map(|now| &now.own).filter(|_| self.status.offered)?;
         let away = if self.away_now() { ", out of office" } else { "" };
-        let button = Button::new(format!("Status: {}{away}", state_words(own.state)));
+        Some(format!("Status: {}{away}", state_words(own.state)))
+    }
+
+    pub(crate) fn status_button(&mut self, ui: &mut Ui, wide: bool) {
+        let Some(text) = self.status_button_text() else { return };
+        let button = Button::new(text);
         let button = if wide { ui.add_sized([ui.available_width(), TOUCH_TARGET], button) } else { ui.add(button) };
         if button.clicked() {
             self.open_status(Some(button.id));
@@ -291,9 +302,9 @@ impl Window {
         }
         let clock = self.clock;
         let had = self.status.now.as_ref().map_or(0, |now| now.own.until_ms);
-        let absences = self.absence_known();
+        let (absences, hours) = (self.absence_known(), self.work_hours_known());
         let form = &mut self.status;
-        let (mut save, mut close, mut away) = (false, false, false);
+        let (mut save, mut close, mut away, mut work) = (false, false, false, false);
         let screen = ui.ctx().content_rect().size();
         let id = Id::unique("crewcraft-status");
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 24.0));
@@ -302,67 +313,70 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Your status");
-            ui.label("Everybody you share a room with sees it.");
-            let height = screen.y - 190.0;
-            let all = ScrollArea::vertical().id_salt("status").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
-            all.show(ui, |ui| {
-                for choice in Choice::ALL {
-                    let does = explained(choice);
-                    let text = if does.is_empty() { choice_words(choice).to_owned() } else { format!("{}: {does}", choice_words(choice)) };
-                    let radio = ui.radio(form.choice == choice, text);
-                    if form.focus && form.choice == choice {
-                        radio.request_focus();
-                        form.focus = false;
-                    }
-                    if radio.gained_focus() {
-                        radio.scroll_to_me(None);
-                    }
-                    if radio.clicked() {
-                        form.choice = choice;
-                    }
-                }
-                ui.add_space(8.0);
-                let label = ui.label("Status message");
-                let line = TextEdit::singleline(&mut form.text).char_limit(MAX_STATUS_CHARS).desired_width(f32::INFINITY);
-                let line = ui.add(line.hint_text("Such as: back at two")).labelled_by(label.id);
-                save |= line.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                ui.add_space(8.0);
-                ui.label("Back to Automatic, without the message");
-                ui.horizontal_wrapped(|ui| {
-                    let mut ends = vec![(Ends::Never, "When I change it".to_owned())];
-                    if had != 0 && clock.is_some() {
-                        ends.push((Ends::At(had), format!("At {}", shown_time(clock, had))));
-                    }
-                    ends.extend(
-                        [(30, "In 30 minutes"), (60, "In 1 hour"), (240, "In 4 hours")]
-                            .map(|(minutes, text)| (Ends::Minutes(minutes), text.to_owned())),
-                    );
-                    ends.extend(clock.map(|_| (Ends::Tonight, "At midnight".to_owned())));
-                    for (when, text) in ends {
-                        let radio = ui.radio(form.ends == when, text);
+            scrolled(ui, |ui| {
+                ui.heading("Your status");
+                ui.label("Everybody you share a room with sees it.");
+                let height = list_height(ui, 190.0);
+                let all = ScrollArea::vertical().id_salt("status").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
+                all.show(ui, |ui| {
+                    for choice in Choice::ALL {
+                        let does = explained(choice);
+                        let text = if does.is_empty() { choice_words(choice).to_owned() } else { format!("{}: {does}", choice_words(choice)) };
+                        let radio = ui.radio(form.choice == choice, text);
+                        if form.focus && form.choice == choice {
+                            radio.request_focus();
+                            form.focus = false;
+                        }
                         if radio.gained_focus() {
                             radio.scroll_to_me(None);
                         }
                         if radio.clicked() {
-                            form.ends = when;
+                            form.choice = choice;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    let label = ui.label("Status message");
+                    let line = crate::one_line(&mut form.text).char_limit(MAX_STATUS_CHARS).desired_width(f32::INFINITY);
+                    let line = ui.add(line.hint_text("Such as: back at two")).labelled_by(label.id);
+                    save |= line.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    ui.add_space(8.0);
+                    ui.label("Back to Automatic, without the message");
+                    ui.horizontal_wrapped(|ui| {
+                        let mut ends = vec![(Ends::Never, "When I change it".to_owned())];
+                        if had != 0 && clock.is_some() {
+                            ends.push((Ends::At(had), format!("At {}", shown_time(clock, had))));
+                        }
+                        ends.extend(
+                            [(30, "In 30 minutes"), (60, "In 1 hour"), (240, "In 4 hours")]
+                                .map(|(minutes, text)| (Ends::Minutes(minutes), text.to_owned())),
+                        );
+                        ends.extend(clock.map(|_| (Ends::Tonight, "At midnight".to_owned())));
+                        for (when, text) in ends {
+                            let radio = ui.radio(form.ends == when, text);
+                            if radio.gained_focus() {
+                                radio.scroll_to_me(None);
+                            }
+                            if radio.clicked() {
+                                form.ends = when;
+                            }
+                        }
+                    });
+                    if let Some(on) = &mut form.receipts {
+                        ui.add_space(8.0);
+                        let text = "Read receipts: others see which messages I have read, and I see which of mine they have";
+                        let choice = ui.checkbox(on, text);
+                        if choice.gained_focus() {
+                            choice.scroll_to_me(None);
                         }
                     }
                 });
-                if let Some(on) = &mut form.receipts {
-                    ui.add_space(8.0);
-                    let text = "Read receipts: others see which messages I have read, and I see which of mine they have";
-                    let choice = ui.checkbox(on, text);
-                    if choice.gained_focus() {
-                        choice.scroll_to_me(None);
-                    }
-                }
-            });
-            live_label(ui, "crewcraft-status-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal(|ui| {
-                save |= ui.add_enabled(!form.sent, Button::new("Save")).clicked();
-                close = ui.button("Cancel").clicked();
-                away = absences && ui.button("Out of office...").clicked();
+                live_label(ui, "crewcraft-status-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
+                ui.horizontal_wrapped(|ui| {
+                    save |= ui.add_enabled(!form.sent, Button::new("Save")).clicked();
+                    close = ui.button("Cancel").clicked();
+                    away = absences && ui.button("Out of office...").clicked();
+                    work = hours && ui.button("Working hours...").clicked();
+                });
             });
         });
         close |= dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape));
@@ -370,6 +384,10 @@ impl Window {
             self.status.open = false;
             let opener = self.status.opener.take();
             self.open_absence(opener);
+        } else if work {
+            self.status.open = false;
+            let opener = self.status.opener.take();
+            self.open_work_hours(opener);
         } else if close {
             self.close_status();
         } else if save && !form.sent {

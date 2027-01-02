@@ -79,6 +79,11 @@ impl InviteBook {
         self.invites.iter().any(|i| i.email == email)
     }
 
+    /// The addresses of the invitations held, live or not yet pruned.
+    pub fn addresses(&self) -> impl Iterator<Item = &str> {
+        self.invites.iter().map(|invite| invite.email.as_str())
+    }
+
     /// Single use: a live invitation is removed and returned; an expired one is removed and `Expired`; no match is
     /// `Unknown`.
     pub fn redeem(&mut self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Result<Invite, InviteError> {

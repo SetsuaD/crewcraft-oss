@@ -1,0 +1,46 @@
+{
+  "id": "T647-proposed-times",
+  "title": "Propose another time for a meeting",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/export.rs",
+    "apps/crewcraft-server/tests/t638_export_meetings.rs",
+    "apps/crewcraft-server/tests/t647_proposed_times_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/meeting_answers.rs",
+    "crates/desktop-ui/tests/t591_touch_sizes.rs",
+    "crates/desktop-ui/tests/t647_proposed_times_window.rs",
+    "crates/proto/src/answers.rs",
+    "crates/proto/src/more.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/export.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/proposed_times.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t647_proposed_times.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t647_proposed_times",
+  "depends_on": [
+    "T570-meeting-answers"
+  ],
+  "spec": "Everybody in a meeting's room can propose another start for it, except whoever called it (REQUIREMENTS 2.5, docs/MEETINGS.md): one each, still to come, within a year, while nobody has joined the meeting. It is kept with the start the meeting had, so it counts no more once the meeting is moved; it can be changed and taken back. Acts 4 to 6 of request 124 propose one, and ask for those of a meeting or of a week, only with more::PROPOSED_TIMES; frame 195 lists them. The journal gets a meeting record of kind 12, and the room one line the first time somebody proposes. In the app the row of the week says how many propose another time, the page of the answers takes and lists proposals, and whoever called the meeting opens its form with a proposed start, where saving moves it. The command line has meeting propose, and meeting answers lists the times. Exports have them.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/answers.rs",
+    "crates/server-core/src/answers.rs",
+    "crates/desktop-ui/src/meeting_answers.rs",
+    "crates/desktop-ui/src/calendar.rs"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "T644-picture-viewer",
+  "title": "A picture as large as the window",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/chat_window.rs",
+    "crates/desktop-ui/src/files_page.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/moving.rs",
+    "crates/desktop-ui/src/viewer.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t644_picture_viewer.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t644_picture_viewer",
+  "depends_on": [
+    "T333-image-previews",
+    "T493-file-pages",
+    "T640-moving-pictures"
+  ],
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/FILES.md",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "spec": "A picture under a message is at most 320 points wide, and one over 8 MiB is not shown at all. Every PNG, JPEG, GIF or WebP file up to 32 MiB (MAX_VIEW_BYTES) gets a View button, under its message and in the Files area, and a click on the small picture does the same. View fetches the whole file (Command::Preview) and shows it in a dialog as large as the window: Close, Save, Previous and Next round the pictures of the same room or list, Zoom in and Zoom out (never smaller than the whole), a pinch or Ctrl and the wheel, and moving it with the mouse, a finger, the wheel or the arrow keys. What is in the middle, or under the pointer, stays there. A picture that moves plays there in full size. What cannot be decoded says so and can be saved. At most 4096 pixels a side are kept. Bytes that arrive for another picture are not taken. Esc or Back closes it and gives the keyboard back to the View button.",
+  "status": "done"
+}

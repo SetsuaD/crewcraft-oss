@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use crewcraft_client_core::feedback::{Feedback as Sent, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use egui::{Align2, Button, ColorImage, Id, Image, Key, Label, RichText, ScrollArea, TextEdit, TextureHandle, Ui, vec2};
 
-use crate::{Action, PHONE_MAX_WIDTH, PhonePane, TOUCH_TARGET, Window, app_bar_button, focus_if, live_label};
+use crate::{Action, PHONE_MAX_WIDTH, PhonePane, TOUCH_TARGET, Window, app_bar_button, focus_if, list_height, live_label, scrolled};
 
 /// A character is at most four bytes.
 const TITLE_CHARS: usize = MAX_TITLE / 4;
@@ -157,25 +157,27 @@ impl Window {
             if phone {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Send feedback");
-            if let Some(number) = &form.arrived {
-                let number = if number.is_empty() { String::new() } else { format!(" Its number is {number}.") };
-                live_label(ui, "crewcraft-feedback-says", RichText::new(format!("Your feedback was sent. Thank you.{number}")));
-                let done = ui.button("Done");
-                focus_if(&mut form.focus_to, Focus::Done, &done);
-                close = done.clicked();
-                return;
-            }
-            let height = (screen.y - 170.0).max(80.0);
-            ScrollArea::vertical().id_salt("feedback").max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
-                form.fields(ui);
-            });
-            live_label(ui, "crewcraft-feedback-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal(|ui| {
-                let button = ui.add_enabled(!form.sent, Button::new("Send it"));
-                focus_if(&mut form.focus_to, Focus::Send, &button);
-                send = button.clicked();
-                close = ui.button("Cancel").clicked();
+            scrolled(ui, |ui| {
+                ui.heading("Send feedback");
+                if let Some(number) = &form.arrived {
+                    let number = if number.is_empty() { String::new() } else { format!(" Its number is {number}.") };
+                    live_label(ui, "crewcraft-feedback-says", RichText::new(format!("Your feedback was sent. Thank you.{number}")));
+                    let done = ui.button("Done");
+                    focus_if(&mut form.focus_to, Focus::Done, &done);
+                    close = done.clicked();
+                    return;
+                }
+                let height = list_height(ui, 170.0);
+                ScrollArea::vertical().id_salt("feedback").max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                    form.fields(ui);
+                });
+                live_label(ui, "crewcraft-feedback-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
+                ui.horizontal_wrapped(|ui| {
+                    let button = ui.add_enabled(!form.sent, Button::new("Send it"));
+                    focus_if(&mut form.focus_to, Focus::Send, &button);
+                    send = button.clicked();
+                    close = ui.button("Cancel").clicked();
+                });
             });
         });
         if send && let Some((feedback, picture)) = form.take_sent() {
@@ -214,7 +216,7 @@ impl Feedback {
         }
         ui.add_space(8.0);
         let label = ui.label("In a few words");
-        let title = ui.add(TextEdit::singleline(&mut self.title).char_limit(TITLE_CHARS).desired_width(f32::INFINITY));
+        let title = ui.add(crate::one_line(&mut self.title).char_limit(TITLE_CHARS).desired_width(f32::INFINITY));
         focus_if(&mut self.focus_to, Focus::Title, &title.labelled_by(label.id));
         ui.add_space(4.0);
         let label = ui.label(if self.idea { "What would you like, and why?" } else { "What happened, and what did you expect?" });

@@ -1,0 +1,44 @@
+{
+  "id": "T370l-guest-page",
+  "title": "Give guests a page to join a meeting on in their browser",
+  "crate": "crewcraft-guest-web",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft-guest-web/Cargo.toml",
+    "apps/crewcraft-guest-web/examples/meet_lab/browser.rs",
+    "apps/crewcraft-guest-web/examples/meet_lab/main.rs",
+    "apps/crewcraft-guest-web/page/index.html",
+    "apps/crewcraft-guest-web/page/style.css",
+    "apps/crewcraft-guest-web/src/call.rs",
+    "apps/crewcraft-guest-web/src/frames.rs",
+    "apps/crewcraft-guest-web/src/js.rs",
+    "apps/crewcraft-guest-web/src/lib.rs",
+    "apps/crewcraft-guest-web/src/main.rs",
+    "apps/crewcraft-guest-web/src/page.rs",
+    "apps/crewcraft-guest-web/src/visit.rs",
+    "apps/crewcraft-guest-web/src/worker.rs",
+    "apps/crewcraft-guest-web/tests/t370m_frames.rs",
+    "apps/crewcraft-server/src/guest_lab.rs",
+    "apps/crewcraft-server/src/guest_lab/http.rs",
+    "apps/crewcraft-server/src/guest_lab/page.rs",
+    "docs/MEETINGS.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "docs/RELEASE.md",
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "xtask/Cargo.toml",
+    "xtask/src/guest_web.rs",
+    "xtask/src/lib.rs",
+    "xtask/src/main.rs"
+  ],
+  "test_path": "apps/crewcraft-guest-web/tests/t370l_guest_page.rs",
+  "test_cmd": "cargo test -p crewcraft-guest-web --test t370l_guest_page",
+  "depends_on": [
+    "T370k-guest-call"
+  ],
+  "spec": "Build the page of docs/MEETINGS.md 'The guest's page' in Rust for the browser, make it with `cargo xtask guest-web`, and serve it from the lab guest entrance when `page` names its folder. What a visit goes through (crewcraft_guest_web::visit) needs no browser and is tested against the real entrance; examples/meet_lab takes real browsers through whole visits with a real media server.",
+  "status": "done",
+  "context": [
+    "docs/MEETINGS.md",
+    "docs/CALLS.md"
+  ]
+}

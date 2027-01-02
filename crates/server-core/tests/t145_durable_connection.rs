@@ -127,11 +127,11 @@ fn durable_connection_preserves_fatal_protocol_errors() {
     let mut server = DurableServer::open(&path).unwrap();
     let mut connection = Connection::new("alice");
     let mut input = framed_request(13, &Request::Ping);
-    input.extend(encode(&[99, 0, 0, 0, 14]).unwrap());
+    input.extend(encode(&[255, 0, 0, 0, 14]).unwrap());
 
     assert!(matches!(
         connection.receive_durable(&mut server, &input, 0),
-        Err(DurableConnError::Protocol(ConnError::Request(CodecError::BadKind(99))))
+        Err(DurableConnError::Protocol(ConnError::Request(CodecError::BadKind(255))))
     ));
 
     drop(server);

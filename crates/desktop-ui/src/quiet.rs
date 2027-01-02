@@ -11,9 +11,9 @@
 use chrono::{DateTime, Days, NaiveTime, Timelike};
 use crewcraft_client_core::notify::Quiet;
 use crewcraft_strict_toml as toml;
-use egui::{Button, Key, RichText, TextEdit, Ui};
+use egui::{Button, Key, RichText, Ui};
 
-use crate::{Clock, TOUCH_TARGET, Window, app_bar_button, live_label, shown_time};
+use crate::{Clock, TOUCH_TARGET, Window, app_bar_button, live_label, scrolled, shown_time, touch_sized};
 
 /// The largest file accepted.
 pub const MAX_QUIET_BYTES: usize = 4 * 1024;
@@ -124,12 +124,12 @@ impl QuietTimes {
 }
 
 /// `minute` after midnight as `07:05`.
-fn time_text(minute: u16) -> String {
+pub(crate) fn time_text(minute: u16) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 
 /// `7:05` or `07:05` as minutes after midnight.
-fn parse_time(text: &str) -> Option<u16> {
+pub fn parse_time(text: &str) -> Option<u16> {
     let (hour, minute) = text.trim().split_once(':')?;
     let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
     if !(1..=2).contains(&hour.len()) || minute.len() != 2 || !digits(hour) || !digits(minute) {
@@ -238,14 +238,16 @@ impl Window {
         let mut times = form.times;
         let mut close = false;
         let dialog = egui::Modal::new(egui::Id::unique("crewcraft-quiet")).show(ui.ctx(), |ui| {
-            ui.set_max_width(340.0);
+            ui.set_max_width((ui.ctx().content_rect().width() - 60.0).min(340.0));
+            touch_sized(ui);
+            scrolled(ui, |ui| {
             ui.heading("Quiet hours");
             let now = match until {
                 Some((end, _)) => format!("Quiet until {}.", shown_time(Some(clock), end)),
                 None => "Notifications are on.".to_owned(),
             };
             live_label(ui, "crewcraft-quiet-now", RichText::new(now).strong());
-            ui.label("While it is quiet, this computer shows no notifications and does not ask for attention. Messages still arrive and are marked unread. An urgent message you have not read is told when the quiet time ends.");
+            ui.label("While it is quiet, this device shows no notifications and does not ask for attention. Messages still arrive and are marked unread. An urgent message you have not read is told when the quiet time ends.");
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let now = (clock.now_ms)();
@@ -271,7 +273,7 @@ impl Window {
             ui.horizontal(|ui| {
                 for (label, text, minute) in [("From", &mut form.from, &mut times.from), ("To", &mut form.to, &mut times.to)] {
                     let label = ui.label(label);
-                    ui.add(TextEdit::singleline(text).desired_width(60.0).char_limit(5)).labelled_by(label.id);
+                    ui.add(crate::one_line(text).desired_width(60.0).char_limit(5)).labelled_by(label.id);
                     if let Some(written) = parse_time(text) {
                         *minute = written;
                     }
@@ -286,6 +288,7 @@ impl Window {
             };
             live_label(ui, "crewcraft-quiet-problem", RichText::new(problem).color(ui.visuals().warn_fg_color));
             close = ui.button("Done").clicked();
+            });
         });
         form.set(times);
         if close || dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {

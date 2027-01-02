@@ -1,0 +1,38 @@
+{
+  "id": "T534-teams-window",
+  "title": "Teams in the app: the room list, making a team and adding a channel",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t533_team_commands.rs",
+    "apps/crewcraft-server/tests/t534_teams_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/src/room_details.rs",
+    "crates/desktop-ui/src/room_list.rs",
+    "crates/desktop-ui/src/section_drag.rs",
+    "crates/desktop-ui/src/teams.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t534_teams_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t534_teams_window",
+  "depends_on": [
+    "T317-create-rooms",
+    "T319c-room-details",
+    "T447-own-sections",
+    "T515-drag-sections",
+    "T533-teams"
+  ],
+  "spec": "Teams in the app's window (REQUIREMENTS 2.2), on a wide window and a phone, by keyboard and by screen reader. The room list has each of the person's teams under its name, after their own sections and before the other rooms, with its channels in the server's order: General first. A team folds like a section, says how many of its channels are unread meanwhile, and unfolds for a channel that is opened. Under its team a channel shows only its own name and says the team's too; anywhere else (pinned, in a section, in the archive, in the conversation's heading, in the go-to box and in notices) it is called by both, 'Crew / Site visits'. A channel can be put in a section of one's own and dragged back to its team, and to no other team. New team opens the New room form for a team, with a name and people; a room and a team take the same, so what was typed stays between the two. Add channel, under a team's channels for its owners and admins, opens it for a channel: a name only. Refusals keep what was typed. Both are in the go-to box. The Members pane of General is the team's: it is headed by the team's name, changes that name, and leaves the team. The pane of any other channel says that its people are the team's and leads to General; it renames and archives the channel. Without teams on the server nothing of this shows.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md",
+    "crates/proto/src/teams.rs"
+  ]
+}

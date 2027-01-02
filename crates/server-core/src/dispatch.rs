@@ -27,7 +27,7 @@ pub const E_BAD_FILE: u16 = 6;
 pub const E_NO_STORAGE: u16 = 7;
 /// No such upload in progress for this person (task T330b).
 pub const E_NO_SUCH_UPLOAD: u16 = 8;
-/// No such file, or not one this person can reach (task T330d).
+/// No such file, or not one this person can reach (task T330d); no such folder or document in the library (task T541).
 pub const E_NO_SUCH_FILE: u16 = 9;
 /// A post's files are not the poster's own unattached uploads in that room (task T330c).
 pub const E_BAD_ATTACHMENT: u16 = 10;
@@ -36,7 +36,7 @@ pub const E_NO_SUCH_CALL: u16 = 11;
 /// The upload would take the person past their storage quota (task T332a).
 pub const E_OVER_QUOTA: u16 = 12;
 /// A meeting edit or cancel carried a version that is no longer current (task T370a), or a person's sections were changed
-/// on another device since (task T447): reload, never resend blindly.
+/// on another device since (task T447), or somebody else saved a version of a document (task T541): reload, never resend blindly.
 pub const E_CONFLICT: u16 = 13;
 /// No such meeting, or one in a room the person is not in (task T370a).
 pub const E_NO_SUCH_MEETING: u16 = 14;
@@ -74,6 +74,20 @@ pub const E_TOO_MANY_WAITING: u16 = 29;
 /// The poll is closed, or as many polls of the room are open as can be (task T488).
 pub const E_POLL_CLOSED: u16 = 30;
 pub const E_TOO_MANY_POLLS: u16 = 31;
+/// Another channel of the team has this name (task T533), or something else in the library's folder (task T541).
+pub const E_NAME_TAKEN: u16 = 32;
+/// The folders of a library would go too deep, or one into itself (task T541).
+pub const E_TOO_DEEP: u16 = 33;
+/// The library has as much in it as it can (task T541).
+pub const E_LIBRARY_FULL: u16 = 34;
+/// An authenticator's code is needed and none came (task T630).
+pub const E_CODE_NEEDED: u16 = 35;
+/// The authenticator's code was not accepted, or was used before (task T630).
+pub const E_CODE_WRONG: u16 = 36;
+/// The message has as many different reactions as one can have (task T643).
+pub const E_TOO_MANY_REACTIONS: u16 = 37;
+/// The organization does not let the person do this (task T656, `rules`).
+pub const E_NOT_BY_RULE: u16 = 38;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -124,6 +138,7 @@ pub fn error_code(error: ServerError) -> u16 {
             ServiceError::EmptyText | ServiceError::TooLong => E_BAD_TEXT,
             ServiceError::NoSuchMessage => E_NO_SUCH_MESSAGE,
             ServiceError::BadReaction => E_OTHER,
+            ServiceError::TooManyReactions => E_TOO_MANY_REACTIONS,
         },
     }
 }
@@ -236,7 +251,14 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         }
         // A certificate is renewed by the transport, which knows the device (task T242): never here.
         // Nor are the person's devices listed or ended here (task T469): the accounts hold them.
-        Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. } => {
+        Request::RenewCertificate { .. }
+        | Request::AppUpdate { .. }
+        | Request::AppPackage(_)
+        | Request::ServerLook(_)
+        | Request::MayDo
+        | Request::ListDevices
+        | Request::EndDevice { .. }
+        | Request::DeviceCode(_) => {
             return Ok(refusal(E_NOT_ALLOWED));
         }
         // Uploads (task T330b) need a journal; the connection answers them (`connection::Connection::receive_durable`)
@@ -262,8 +284,24 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::MeetingCancel { .. }
         | Request::MeetingList { .. }
         | Request::MeetingJoin { .. }
+        | Request::Attendance { .. }
+        | Request::MeetingNotes(_)
+        | Request::MeetingRoles { .. }
+        | Request::MeetingSeries(_)
+        | Request::MeetingAnswers(_)
+        | Request::FreeTimes(_)
+        | Request::Administer(_)
+        | Request::LinkPreviews(_)
+        | Request::CallReport { .. }
+        | Request::WorkHours(_)
+        | Request::Directory(_)
+        | Request::Picture(_)
+        | Request::Stickers(_)
+        | Request::Tabs { .. }
+        | Request::Venues(_)
         | Request::GuestMeetingSave { .. }
         | Request::GuestLinkClose { .. }
+        | Request::GuestLinkPlace { .. }
         | Request::GuestLobbyList { .. }
         | Request::GuestLobbyDecide { .. }
         | Request::PostFiles { .. }
@@ -283,6 +321,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::SetStatus { .. }
         | Request::SetAbsence { .. }
         | Request::ListGroups { .. }
+        | Request::Team(_)
+        | Request::Library(_)
         | Request::Writing { .. }
         | Request::Receipts { .. }
         | Request::Report { .. }
@@ -291,15 +331,22 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Vote { .. }
         | Request::ClosePoll { .. }
         | Request::Later { .. }
+        | Request::Repeat { .. }
         | Request::Waiting { .. }
         | Request::Reports { .. }
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }
         | Request::ServicePost { .. }
+        | Request::ServicePostFiles { .. }
         | Request::ServiceNotify { .. }
         | Request::ServiceRead { .. }
         | Request::ServiceReply { .. }
         | Request::ServiceRoom { .. }
+        | Request::ServiceRooms { .. }
+        | Request::ServiceDirect { .. }
+        | Request::ServiceSuggest(_)
+        | Request::ServiceSuggestions { .. }
+        | Request::Suggestions
         | Request::Quote { .. }
         | Request::Forward { .. }
         | Request::Marked { .. }

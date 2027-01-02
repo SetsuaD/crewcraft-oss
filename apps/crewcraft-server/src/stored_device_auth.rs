@@ -28,12 +28,13 @@ use crewcraft_accounts::throttle::Throttle;
 use crewcraft_authz::{Access, Area, Capability, commit_decision};
 use crewcraft_oidc::Identity;
 use crewcraft_pki::{Claims, DeviceIssuer};
+use crewcraft_proto::administration::AdminAct;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::connection::DevicesAsk;
 use crewcraft_server_core::devices::Device;
-use crewcraft_server_core::durable::{Moderated, Moderation};
+use crewcraft_server_core::durable::{DurableServer, Moderated, Moderation};
 use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Accounts, People};
 use crewcraft_server_core::service;
@@ -41,11 +42,15 @@ use crewcraft_totp::Totp;
 use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
 
+use crate::administration::{self, Administered, Asking};
 use crate::app_releases::AppReleases;
 use crate::audit_file::Audit;
+use crate::device_code;
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswer, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 use crate::feedback::FeedbackDesk;
+use crate::link_previews::LinkPreviews;
+use crate::server_look::LookFiles;
 use crate::service_refusals::ServiceRefusals;
 
 /// An opaque, server-side handle to the committed session. The client token is never retained here.
@@ -72,6 +77,9 @@ pub struct StoredDeviceAuth {
     apps: Option<Arc<AppReleases>>,
     /// Where what people say about the app goes (task T506); `None` takes none.
     feedback: Option<Arc<FeedbackDesk>>,
+    links: Option<Arc<LinkPreviews>>,
+    /// How the organization wants the app to look (task T653).
+    look: Option<Arc<LookFiles>>,
     /// Where deleting someone else's message is recorded (task T477); `None` records nothing.
     audit: Option<Arc<Audit>>,
 }
@@ -104,6 +112,18 @@ impl StoredDeviceAuth {
     /// Tell this device's app about a newer version in `apps` (task T413a).
     pub fn with_apps(mut self, apps: Option<Arc<AppReleases>>) -> Self {
         self.apps = apps;
+        self
+    }
+
+    /// Say how the organization wants the app to look (task T653).
+    pub fn with_look(mut self, look: Option<Arc<LookFiles>>) -> Self {
+        self.look = look;
+        self
+    }
+
+    /// Look behind links with `links` (task T579).
+    pub fn with_link_previews(mut self, links: Option<Arc<LinkPreviews>>) -> Self {
+        self.links = links;
         self
     }
 
@@ -142,6 +162,8 @@ impl StoredDeviceAuth {
             refusals: None,
             apps: None,
             feedback: None,
+            links: None,
+            look: None,
             audit: None,
         })
     }
@@ -291,6 +313,10 @@ impl DeviceAuth for StoredDeviceAuth {
                 Moderation::Deleted => "message.delete",
                 Moderation::ReadVersions => "message.versions",
                 Moderation::ClosedReport => "report.close",
+                Moderation::MadeLink => "link.make",
+                Moderation::EndedLink => "link.end",
+                Moderation::OpenedLink => "link.open",
+                Moderation::SavedByLink => "link.save",
             };
             let _ = audit.record(&self.user, &[what, &done.room, &done.target.to_string(), "by", &done.author], now_ms);
         }
@@ -328,6 +354,23 @@ impl DeviceAuth for StoredDeviceAuth {
         self.apps.as_ref()?.offer(platform, version)
     }
 
+    fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
+        self.apps.as_ref()?.part(part)
+    }
+
+    fn server_look(&self, groups: &[String]) -> crewcraft_proto::server_look::ServerLook {
+        self.look.as_ref().map(|files| files.look(groups)).unwrap_or_default()
+    }
+
+    fn looks_at_links(&self) -> bool {
+        self.links.is_some()
+    }
+
+    fn behind_links(&self, user: &str, addresses: &[String], now_ms: u64) -> Vec<crewcraft_proto::link_previews::Looked> {
+        let Some(links) = &self.links else { return vec![crewcraft_proto::link_previews::Looked::Nothing; addresses.len()] };
+        links.look(user, addresses, now_ms)
+    }
+
     fn takes_feedback(&self) -> bool {
         self.feedback.is_some()
     }
@@ -338,6 +381,22 @@ impl DeviceAuth for StoredDeviceAuth {
 
     fn own_devices(&self, session: &Self::Session, ask: DevicesAsk, now_ms: u64) -> Result<Option<DevicesAnswer>, AuthError> {
         self.with_live_store(session, now_ms, |store| self.answer_devices(store, ask, now_ms))?.transpose()
+    }
+
+    fn administers(&self) -> bool {
+        self.store.lock().is_ok_and(|store| store.administers(&self.user, self.asks_authorizer()))
+    }
+
+    fn administer(
+        &self,
+        session: &Self::Session,
+        act: &AdminAct,
+        rooms: &Mutex<DurableServer>,
+        now_ms: u64,
+    ) -> Result<Option<Administered>, AuthError> {
+        let (authorizer, organization) = (self.asks_authorizer(), self.external.is_some());
+        let asking = Asking { user: &self.user, authorizer, organization, audit: self.audit.as_deref(), rooms, look: self.look.as_deref(), now_ms };
+        self.with_live_store(session, now_ms, |store| administration::administer(store, &asking, act))
     }
 
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
@@ -418,7 +477,7 @@ impl StoredDeviceAuth {
         }
     }
 
-    /// List this person's own devices or end some of them (task T469). The person is the server's own record of this
+    /// List this person's own devices, end some of them, or invite another (tasks T469, T630). The person is the server's own record of this
     /// connection's certificate, never something the request says.
     fn answer_devices(&self, store: &mut AccountStore, ask: DevicesAsk, now_ms: u64) -> Result<DevicesAnswer, AuthError> {
         let this = |device: &OwnDevice| device.number == self.device_id;
@@ -428,6 +487,14 @@ impl StoredDeviceAuth {
                 return Ok(DevicesAnswer::Listed(listed.map(|device| OwnDevice { this: this(&device), ..device }).collect()));
             }
             DevicesAsk::End(end) => end,
+            DevicesAsk::Code(code) => {
+                let asking =
+                    device_code::Asking { user: &self.user, code, organization: self.external.is_some(), audit: self.audit.as_deref(), now_ms };
+                return Ok(match device_code::invite(store, &self.throttle, &asking) {
+                    Ok(invitation) => DevicesAnswer::Invited(invitation),
+                    Err(code) => DevicesAnswer::Refused(code),
+                });
+            }
         };
         let ended = match end {
             EndDevice::SignOut(number) | EndDevice::Remove(number) if number == self.device_id => return Ok(DevicesAnswer::ThisDevice),

@@ -225,6 +225,38 @@ directory (Linux and macOS; task T238). It is a local channel for the server's o
 On Windows the Rust standard library offers neither Unix domain sockets nor named pipes, and CrewCraft's crates use no
 `unsafe` code, so a Windows server has no control socket: there, these commands still need the server stopped.
 
+### Another device, asked for from one there is (task T630)
+
+A person signed in on one device gets an invitation for another. Where the server has their password, they give a code of
+their authenticator for it: whoever finds a device open cannot add one of their own. Wrong codes count with those of sign-in, a
+code that was used does not count again, and enrolling asks for the password and a later code as well. Where an identity
+provider signs people in, the server has no such code; the new device has to get through the provider's sign-in. The invitation
+lasts an hour, takes the place of an unused one, and is in the audit log before it is made. When any further device is
+enrolled, by such an invitation or by an administrator's, the person's other sessions end before the device is added, so an
+added device never goes unnoticed.
+
+### Administration from the app (task T572)
+
+An administrator looks after people over their own signed-in session: their device's certificate and its sign-in are checked as
+for any request, and the server looks the role up again for each one, so taking it away counts at once. The role covers only
+people who have none: not oneself, no other administrator and no moderator, so a stolen administrator's session cannot take
+over a more trusted one. It can take over anybody else, by letting them start over and inviting them: there is no second
+approval and no fresh code is asked for yet (REQUIREMENTS.md section 2.12 wants one for TOTP). What there is, is the audit log:
+the entry with the administrator's name is written before anything is changed, and without it nothing is.
+
+Ending the place of somebody who left (task T573) also changes who owns a room: an administrator can name a member of it, or
+themselves when they are one. The rooms concerned are named to them, whether or not they are in them; nothing else about a room
+is told, and direct messages are only counted.
+
+In rooms they are not in (task T574) an administrator sees the name and who is there, changes roles and takes people out. They
+put nobody in, through any request: somebody who could would read any room with one administrator's session, by adding an
+account of their making. Making a member an owner lets that member add people, so a stolen session and a member who helps can
+do that; the member could read the room already. The room's own line and the audit log both name the administrator. Direct
+messages, notes and archives answer as rooms that do not exist.
+
+The invitation is made as for the command and leaves the server once, in the answer to that request. Neither side writes it to
+a log, and the app forgets it when the page is left.
+
 ### Another device of someone who has an account (task T418b)
 
 Someone who has an account enrolls another device with a new invitation for their address, over the same two calls:
@@ -316,14 +348,15 @@ reachable only from the server machine itself; the wizard closes once the first 
 
 The [lab guest lobby](MEETINGS.md#browser-guest-lobby-planned-lab-contract) uses its own HTTPS
 listener and server identity. It starts only when a loopback address and matching origin are
-explicitly configured. It exposes the guest page and the four guest API operations. The staff
+explicitly configured. It exposes the guest page and the guest API operations of that table. The staff
 listener still requires a client certificate before sending application data. Guest proof confers
 authority over a single visitor record and never grants a staff session.
 
 The browser uses same-origin JSON requests. The listener checks the configured host on every
 request and the origin on JSON POSTs. It uses the direct socket address for rate limits.
 Credentials remain in request bodies or authorization headers and the page keeps them in
-memory. Response and error bodies have fixed bounds. The lab accepts synthetic state only.
+memory. Response and error bodies have fixed bounds. A guest in the call is told a colleague's call key and a
+name, never their address (task T370k). The lab accepts synthetic state only.
 A public listener needs its own review and deployment decision.
 
 ## 7. Status codes and existence
@@ -337,6 +370,22 @@ it or anything said there. The alternative, a random ending on every room, would
 A direct message (T318) is left out of that: that two people talk at all is private. Its short name has dots in it,
 which no name a person types can produce, so making a group cannot run into one. A direct message made before T318, by
 continuing an archive, keeps the plain name it got then (`ana-and-bo`) and can still be run into.
+
+A service account that people may write to (T552, `service-direct`) is one of the two in a direct message like a person, and
+reads it: what is written there is written to the program behind it, and the room says so in its first line. The server
+lets no app put a service in any other room, and a direct message of two people never gets one.
+
+A service may suggest a message to such a person (T553). The server never sends one by itself: it becomes a message only by
+a request from the person's own signed-in session, which carries the words, so what is posted is what the person's app
+showed, also when the service took it back meanwhile. A service cannot change a suggestion, sees only its own, and reads
+nothing through one: the message it answers must be one it may read. The room is not told who wrote the words, as with
+anything a person pastes.
+
+A service that the operator lets look (T554, `service-look`, off at first) reads every room without being in it, through the
+same code as a moderator and with the same audit entries, written before a page is sent. It is refused direct messages as
+rooms that do not exist: two people talking is not a program's to read unless one of the two is that program. A stolen device
+key of such a service reads the server's rooms until `service-revoke`, so keep it on a host you trust that far. The app says
+under the members of each room that a service can read it.
 
 And anyone signed in can find the address of everyone who can still use the server, whether or not they share a room: the
 search for people to put in a room lists them, 50 at a time, and making a room refuses any other address. It is a first
@@ -394,10 +443,47 @@ person's own app is told which of their rooms are archived.
 Who can write in a room (T521). A room's admins and owners say it, in the same journal record and with a line in the
 room: everyone, only admins with replies by everyone, or only admins. The server holds a member to it when they post,
 quote, forward, attach, ask a poll, pin, or have a message sent later, which is checked again at its time; replies follow
-the second and third rule. Admins and owners are free of it, and so is a service, which is in a room only to post there.
-Changing or deleting what one wrote before, reactions, votes, calls and meetings are not posts and stay as they were. A
-conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
+the second and third rule. Admins and owners are free of it, and so is a service, which is in a room to post there.
+Changing or deleting what one wrote before, reactions, votes, calls and meetings are not posts and stay as they were. An
+admin or an owner can let a single member post all the same (T540), with a line in the room; a guest cannot be let. That
+ends when the member leaves the room or is taken out, when their role changes, and when everyone is let write, so a later
+rule starts without exceptions. A service is let only suggest messages in the same way (T555), in any room but a
+conversation of the people in it: then every post and reply of it is refused, whatever its role, until an admin lets it post
+again. That does not end when it leaves the room or its role changes, and it can be said before it is in the room. In a channel of a team it is said for that channel alone. A conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
 its posts are refused.
+
+Teams and channels (T533). A team is a set of rooms, and its people are the people of one of them, General. There is no
+second list that could disagree: whether somebody may read or write in a channel is still asked of that channel's own
+members, and every change to who is in General makes the other channels' members equal to General's in the same step and
+the same journal record, live and on replay. So whoever is taken out of a team, leaves it or loses their account is out
+of every channel at once, with their calls and the guest links they made there. Nobody is added to or taken out of a
+single channel, by an app or by the operator, but for a service, which is put in one room at a time and follows no team.
+A team's owners and admins add channels, and name the team and its channels; to anyone who is not in the team it
+does not exist. One person makes 200 channels a day at most, and a team has 100. As with a room, the short name of a new
+team or channel tells who makes it whether that name was taken.
+
+A channel shared by several teams (T539) has the people of all of them, made equal to the teams' General rooms in the same
+way: whoever leaves one team is out of the channel unless another of their teams is in it. Sharing gives everyone in the
+other team all that was ever written there, so it takes somebody who leads both teams, and the app asks first. Whoever leads
+either team can stop it alone, so nobody's people are kept in a channel against the will of who leads them. A leader of
+another team is a member in it, with no say over its messages, name or people. An app of whoever is in the channel is told
+the names of the teams that share it.
+
+A room's library (T541) has no rights of its own: whoever is in the room now reads it, and whoever may start a post there
+now changes it, asked at each request. So who is taken out of a room is out of its library in the same step, and who comes
+in reads all of it, earlier versions and the bin too. What somebody puts there from a message or another library is a copy:
+the server makes it only from a file they can read at that moment, and it stays when the first one is deleted. To take a
+file back from everybody, its copies are deleted too, and the bin keeps each for 30 days.
+
+The file manager reaches libraries through the app and not through the server (T548 to T550), because the key of a
+device stays in the app. While somebody has them open, the app listens on 127.0.0.1, which other accounts of the
+computer and pages in its browser can reach too. So its address has 128 random bits, new each time, and without them
+everything is answered as not there. A request with another host name, or with the headers a browser adds for a page, is
+refused, and a file is sent as a download, never as a page. Systems show that address to other accounts: macOS in the
+list of what is mounted, Linux in the words a program was started with. So on both the app asks the system whose program
+made a connection, and serves only the same person's. Programs of the same person can read the address, as they can read
+the rest of the person's files. What waits to be sent is in a folder that only the person can open, removed at the end;
+after a crash it stays with the other temporary files.
 
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
@@ -582,6 +668,23 @@ bootstrap connection (section 3) takes a third pair of calls in place of the pas
 their address. The provider's sign-in must be the identity their account is bound to: an address alone, on another
 provider account, gets nothing, and the invitation stays usable. The record adds the device and changes nothing else about
 the person. The earlier devices go on working, up to ten.
+
+**One link for everybody (task T637).** An operator can make a joining link: an enrollment link whose key stands for no
+address but for one to ten domains, for at most a year, one at a time (`AccountOp::Joining` keeps its public key, domains and dates).
+A device that has it is answered as one with an invitation is, so the server stays silent to everybody else. The two calls
+are the same, with these differences:
+
+- Many people have this bootstrap key. Each attempt therefore gets a key of its own, a hash of the link's key, the device's key
+  and 20 random bytes: the nonce belongs to it, and one person's attempt neither ends nor finishes another's. An attempt is
+  forgotten after 10 minutes, or when the link ends.
+- The address comes from the ID token, so `email_verified` must be true and the address at one of the domains (not one
+  below it). The link is checked again after the provider answered.
+- Neither the address nor the `(issuer, subject)` may have an account: the link makes accounts and never adds a device to one.
+- An invitation for that address, under the attempt's key and valid for a minute, is then written and used by the same
+  connection, so everything above about `activate` holds. Nothing is written for anybody who is refused.
+
+Whoever gets hold of the link can see the server's certificate and sign-in, and is stopped by the provider, as anybody without an
+account there is. The provider's word about addresses decides who gets in; the authorizer, when there is one, is asked as above.
 
 On an `oidc` server, `Redeem` (password and authenticator) is refused, and on any other server `RedeemExternal` is
 refused (`ERR_WRONG_PATH`), so a server has exactly one way in. The app's enrollment screen offers both ("Enroll this

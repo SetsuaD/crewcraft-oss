@@ -4,12 +4,13 @@
 
 use crewcraft_client_core::room_view::{OpenCall, QuoteLine, Quoted, Shown};
 use crewcraft_client_core::timeline::Line;
-use crewcraft_desktop_ui::appearance::Appearance;
+use crewcraft_desktop_ui::appearance::{Appearance, Choice};
 use crewcraft_desktop_ui::quiet::QuietTimes;
-use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, TITLE_BAR_SERVER_WIDTH, Update, Window, fonts};
+use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, Update, Window, fonts};
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot};
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 use crewcraft_proto::members::{Changes, MemberRole, Members};
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{ListedFile, SavedMessage};
 use egui::accesskit::Role;
 use egui::{Key, Rect};
@@ -65,7 +66,7 @@ fn assert_fits(h: &Harness<'_, Window>, what: &str) {
 #[test]
 fn nothing_is_covered_or_cut_off_at_any_width() {
     for unread in [0, 1280] {
-        for width in [NARROWEST, 720.0, 840.0, 960.0, TITLE_BAR_SERVER_WIDTH, TITLE_BAR_SERVER_WIDTH + 16.0, 1400.0] {
+        for width in [NARROWEST, 720.0, 840.0, 960.0, 1050.0, 1066.0, 1400.0] {
             let mut h = chat(width, 640.0, unread);
             assert_fits(&h, &format!("{width} wide, {unread} unread"));
             h.get_by_label("Attach file").click();
@@ -105,11 +106,15 @@ fn long_names(width: f32) -> Harness<'static, Window> {
         Update::Times { room: room(), times: (1..=5).map(|cursor| (cursor, 1_795_695_600_000)).collect() },
         Update::Quotes { room: room(), quotes: vec![(2, quote()), (3, quote())] },
         Update::Attachments { room: room(), files: vec![(3, file()), (4, file())] },
-        Update::Reactions { room: room(), reactions: vec![(4, (1..=6).map(|code| (code, vec![bo.to_owned()])).collect())] },
+        Update::Reactions { room: room(), reactions: vec![(4, (1..=6).map(|code| (Reaction::Named(code), vec![bo.to_owned()])).collect())] },
     ] {
         h.state_mut().apply(update);
     }
     h.run_steps(4);
+    if width >= NARROWEST {
+        h.get_by_label("Options").click();
+        h.run_steps(4);
+    }
     h
 }
 
@@ -182,7 +187,7 @@ fn a_call_has_its_place_beside_a_long_room_name() {
         header(&h, &["Call", "Video call"]);
         h.state_mut().apply(Update::Calls { room: "general".into(), open: Some(open), lines: Vec::new() });
         h.run_steps(4);
-        header(&h, &["Join call", "Call in progress (2)"]);
+        header(&h, &["Move call here", "In call on another device (2)"]);
         h.state_mut().apply(Update::InCall { room: "general".into(), call: Some(7), reason: None });
         h.state_mut().apply(Update::CallSecurity { room: "general".into(), call: 7, kid: 1, from: vec!["bo@example.org".into()] });
         h.run_steps(4);
@@ -262,8 +267,10 @@ fn every_area_form_and_dialog_fits() {
                         kind,
                         snippet: WORDS.into(),
                     };
-                    let items =
-                        vec![item(2, ActivityKind::Message { mentioned: true, replied: true }), item(1, ActivityKind::Reaction { reaction: 1 })];
+                    let items = vec![
+                        item(2, ActivityKind::Message { mentioned: true, replied: true }),
+                        item(1, ActivityKind::Reaction { reaction: 1.into() }),
+                    ];
                     Some(Update::Activity {
                         filter: ActivityFilter::All,
                         snapshot: ActivitySnapshot { head: 2, seen: 0, unread: 2, more: true, items },
@@ -316,13 +323,25 @@ fn assert_conversation_sides(h: &Harness<'_, Window>, what: &str) {
 
 #[test]
 fn what_a_short_window_scrolls_away_comes_into_view_with_the_keyboard() {
-    let mut h = chat(NARROWEST, 260.0, 0);
+    // Lower than this the window has the phone's layout, without these tabs (T575).
+    let mut h = chat(NARROWEST, 430.0, 0);
+    h.state_mut().apply(Update::FeedbackOffered(true));
+    h.state_mut().apply(Update::DirectoryOffered(true));
+    h.state_mut().offer_about("CrewCraft".into(), Box::new(|_| None));
+    h.state_mut().offer_colors(Appearance::default(), Choice::default());
+    h.run_steps(4);
     let seen = |h: &Harness<'_, Window>, name: &str| h.ctx.content_rect().contains_rect(h.get_by_label(name).rect());
-    assert!(!seen(&h, "Quiet"));
+    let last = "Go to";
+    assert!(!seen(&h, last));
     h.get_by_label("Saved").focus();
     h.run_steps(4);
     assert!(seen(&h, "Saved"));
-    h.key_press(Key::Tab);
-    h.run_steps(4);
-    assert!(h.get_by_label("Quiet").is_focused() && seen(&h, "Quiet"));
+    for _ in 0..12 {
+        if h.get_by_label(last).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+    }
+    assert!(h.get_by_label(last).is_focused() && seen(&h, last));
 }

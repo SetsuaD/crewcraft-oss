@@ -56,6 +56,9 @@ pub struct Session {
     device: Option<u64>,
     /// Whether the server has somewhere to send feedback (task T506).
     takes_feedback: bool,
+    /// Whether the server looks behind links (task T579).
+    looks_at_links: bool,
+    administrator: bool,
     /// A service account's session (task T620e): its connection answers only its allow-list.
     service: bool,
 }
@@ -71,6 +74,8 @@ impl Session {
             connection: None,
             device: None,
             takes_feedback: false,
+            looks_at_links: false,
+            administrator: false,
             service: false,
         }
     }
@@ -93,6 +98,29 @@ impl Session {
         self
     }
 
+    /// The same session, on a server that looks behind links, if `looks` (task T579).
+    pub fn with_link_previews(mut self, looks: bool) -> Self {
+        self.looks_at_links = looks;
+        self
+    }
+
+    /// The links the connection stopped at, waiting for what is behind them (task T579; `Connection::take_links`).
+    pub fn take_links(&mut self) -> Option<crate::connection::PendingLinks> {
+        self.connection.as_mut().and_then(|connection| connection.take_links())
+    }
+
+    /// The same session, for somebody who is an administrator, if `is` (task T572).
+    pub fn with_administrator(mut self, is: bool) -> Self {
+        self.administrator = is;
+        self
+    }
+
+    /// What an administrator asks, which the connection stopped at, waiting for its answer (task T572;
+    /// `Connection::take_administer`).
+    pub fn take_administer(&mut self) -> Option<crate::connection::PendingAdminister> {
+        self.connection.as_mut().and_then(|connection| connection.take_administer())
+    }
+
     /// The `CallOffer` the connection stopped at, waiting to be relayed and answered (task T360b6;
     /// `Connection::take_offer`).
     pub fn take_offer(&mut self) -> Option<crate::connection::PendingOffer> {
@@ -105,7 +133,7 @@ impl Session {
         self.connection.as_mut().and_then(|connection| connection.take_renewal())
     }
 
-    /// The `AppUpdate` the connection stopped at, waiting for its answer (task T413a; `Connection::take_app`).
+    /// The `AppUpdate` or `AppPackage` the connection stopped at, waiting for its answer (task T413a; `Connection::take_app`).
     pub fn take_app(&mut self) -> Option<crate::connection::PendingApp> {
         self.connection.as_mut().and_then(|connection| connection.take_app())
     }
@@ -229,7 +257,11 @@ impl Session {
             Reply::Welcome { version, features, server: _ } => {
                 self.phase = Phase::Open { version, features };
                 // The connection pushes attachments only when the client agreed to files (task T330c).
-                let mut conn = Connection::with_features(&self.user, features).with_device(self.device).with_feedback(self.takes_feedback);
+                let mut conn = Connection::with_features(&self.user, features)
+                    .with_device(self.device)
+                    .with_feedback(self.takes_feedback)
+                    .with_link_previews(self.looks_at_links)
+                    .with_administrator(self.administrator);
                 if self.service {
                     conn = conn.for_service();
                 }

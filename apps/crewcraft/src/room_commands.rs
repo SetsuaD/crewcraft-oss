@@ -7,12 +7,15 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crewcraft_client_core::room_view::{Importance, Shown as Entry};
 use crewcraft_client_core::sections::Edit;
+use crewcraft_proto::directory::{Card, DirectoryAnswer, DirectoryAsk, Entry as Person, Field};
 use crewcraft_proto::feedback::{Feedback, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use crewcraft_proto::find::{Ask, Scope};
-use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::later::{Act, Draft, Every, Waiting};
+use crewcraft_proto::link_previews::{Looked, Preview};
 use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{MAX_CHOICES, NewPoll, Polls};
 use crewcraft_proto::presence::{
@@ -20,6 +23,8 @@ use crewcraft_proto::presence::{
 };
 use crewcraft_proto::reports::{Handle, Report};
 use crewcraft_proto::room_settings::RoomSetting;
+use crewcraft_proto::suggestions::Suggested;
+use crewcraft_proto::work_hours::Hours;
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
@@ -27,9 +32,11 @@ use crate::signed_in::{FileOpError, SignedInSession};
 use crate::worker::{downloads_path, path_in};
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], voice <seconds>, voice play <cursor>, read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], people [<words>], card [<address>], card name|title|department|manager|phone|location <text>|none, picture [<file>|none], picture save <address> [| <folder>], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], links <cursor>, vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
+/// How long `links` waits for what the server looks up.
+const LINKS_WAIT: Duration = Duration::from_secs(15);
 const NO_LATER: &str = "This server does not send messages later.";
 const NO_REPORTS: &str = "This server does not take reports.";
 const NO_RECEIPTS: &str = "This server does not say who has read a message.";
@@ -44,6 +51,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "sync" if rest.is_empty() => sync(session, room),
         "send" => send(session, room, rest),
         "save" => save(session, room, rest),
+        "voice" => crate::voice_clip::command(session, &*crate::call_sound::system_devices(), room, rest),
         "read" | "unread" => read(session, room, word == "read", rest),
         "pin" | "unpin" if rest.is_empty() => set(session, room, RoomSetting::Pinned, word == "pin"),
         "hide" | "unhide" if rest.is_empty() => set(session, room, RoomSetting::Hidden, word == "hide"),
@@ -53,16 +61,22 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "versions" => versions(session, room, rest),
         "status" => status(session, rest),
         "out-of-office" => out_of_office(session, rest),
+        "working-hours" => working_hours(session, rest),
+        "people" => people(session, rest),
+        "card" => card(session, rest),
+        "picture" => crate::pictures::picture(session, rest),
         "writing" if rest.is_empty() => writing(session, room),
         "seen" if rest.is_empty() => seen(session, room),
         "receipts" => receipts(session, rest),
         "groups" if rest.is_empty() => groups(session, room),
         "poll" => ask(session, room, rest),
         "polls" => polls(session, room, rest),
+        "links" => links(session, room, rest),
         "vote" => vote(session, room, rest),
         "poll-close" => close_poll(session, room, rest),
         "later" => later(session, room, rest),
         "waiting" => waiting(session, rest),
+        "suggestions" => suggestions(session, rest),
         "report" => report(session, room, rest),
         "reports" => reports(session, rest),
         "feedback" => feedback(session, rest),
@@ -81,7 +95,10 @@ pub fn printable(text: &str) -> String {
 }
 
 fn failed(what: &str) -> impl Fn(LabError) -> String {
-    move |error| format!("{what} failed ({error:?}).")
+    move |error| match error {
+        LabError::Chat(ChatError::Rejected(crate::rule_commands::E_NOT_BY_RULE)) => crate::rule_commands::NOT_BY_RULE.to_owned(),
+        error => format!("{what} failed ({error:?})."),
+    }
 }
 
 /// `sync`: the room's messages, each with when it was sent (T439), its mark (T441), who wrote a forwarded one (T440), what
@@ -109,7 +126,7 @@ fn sync(session: &mut SignedInSession, room: &str) -> Result<String, String> {
 }
 
 /// Why a file was not sent or saved.
-fn file_failed(what: &str, error: FileOpError) -> String {
+pub(crate) fn file_failed(what: &str, error: FileOpError) -> String {
     match error {
         FileOpError::Local(kind) => format!("{what} failed: this computer could not read or write it ({kind})."),
         FileOpError::Lab(LabError::Chat(ChatError::Unsupported)) => "This server does not keep files.".into(),
@@ -238,6 +255,43 @@ fn polls(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String
     Ok(if lines.is_empty() { "There is no such poll here.".into() } else { lines.join("\n") })
 }
 
+/// `links <cursor>`: what is behind the links in that message. It waits a while for what the server has to look up.
+fn links(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    if !session.link_previews_offered() {
+        return Err("This server does not look behind links.".into());
+    }
+    let cursor = rest.parse::<u64>().map_err(|_| "Use links <cursor>, with the number of a message.")?;
+    let (_, shown) = session.sync(room).map_err(failed("Sync"))?;
+    let html = shown.iter().find_map(|entry| match entry {
+        Entry::Line(line) if line.cursor == cursor => Some(line.html.as_str()),
+        _ => None,
+    });
+    let addresses = crate::link_previews::links_in(html.ok_or("There is no such message here.")?);
+    if addresses.is_empty() {
+        return Ok("That message has no link that a server looks behind.".into());
+    }
+    let until = Instant::now() + LINKS_WAIT;
+    let rows = loop {
+        let rows = session.link_previews(&addresses).map_err(failed("The links"))?;
+        if !rows.contains(&Looked::Waiting) || Instant::now() >= until {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let mut lines = Vec::new();
+    for (address, row) in addresses.iter().zip(rows) {
+        lines.push(printable(address));
+        match row {
+            Looked::Nothing => lines.push("  nothing to show".into()),
+            Looked::Waiting => lines.push("  the server is still looking: try again".into()),
+            Looked::Found(Preview { title, text }) => {
+                lines.extend([title, text].iter().filter(|words| !words.is_empty()).map(|words| format!("  {}", printable(words))));
+            }
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
 /// `vote <cursor> <number>...|none`: choose these, and none of the others.
 fn vote(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
     const USE: &str = "vote <cursor> <number of a choice>..., or vote <cursor> none";
@@ -265,20 +319,55 @@ fn close_poll(session: &mut SignedInSession, room: &str, rest: &str) -> Result<S
     polls(session, room, rest)
 }
 
-/// `later <YYYY-MM-DD HH:MM> <text>`: the server sends the text at that time, in the time zone of this computer.
+/// `<day|weekday|week|2weeks|month> [until <YYYY-MM-DD>] <rest>`: how often, the last day, which is in a year if it is not said,
+/// and the rest.
+pub(crate) fn every_until(rest: &str) -> Option<(Every, String, &str)> {
+    let (every, rest) = rest.split_once(' ')?;
+    let every = match every {
+        "day" => Every::Day,
+        "weekday" => Every::Weekday,
+        "week" => Every::Week,
+        "2weeks" => Every::TwoWeeks,
+        "month" => Every::Month,
+        _ => return None,
+    };
+    let Some(rest) = rest.strip_prefix("until ") else {
+        return Some((every, crewcraft_desktop_ui::later::latest_day(crate::local_clock::clock()), rest));
+    };
+    let (day, rest) = rest.split_once(' ')?;
+    Some((every, day.to_owned(), rest))
+}
+
+/// `later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>`: the server sends the text at
+/// that time, in the time zone of this computer, and again until that day (task T563), or for a year.
 fn later(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    const USE: &str = "Use later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>.";
     let clock = crate::local_clock::clock();
+    let (every, rest) = match rest.strip_prefix("every ") {
+        None => (None, rest),
+        Some(rest) => every_until(rest).map(|(every, last_day, rest)| (Some((every, last_day)), rest)).ok_or(USE)?,
+    };
     // The date, the time, and everything after them.
     let split = rest.match_indices(' ').nth(1).map_or((rest, ""), |(at, _)| rest.split_at(at));
     let at_ms = crewcraft_desktop_ui::later::read_time(clock, split.0)?;
     let text = split.1.trim().to_owned();
     if text.is_empty() {
-        return Err("Use later <YYYY-MM-DD HH:MM> <text>.".into());
+        return Err(USE.into());
     }
     if !session.later_offered() {
         return Err(NO_LATER.into());
     }
     let draft = Draft { room: room.to_owned(), at_ms, importance: None, quoted: None, text, files: Vec::new() };
+    if let Some((every, last_day)) = every {
+        if !session.repeats_offered() {
+            return Err("This server does not send a message again and again.".into());
+        }
+        let repeat = crewcraft_desktop_ui::later::repeat(clock, at_ms, every, &last_day)?;
+        let (times, last_ms) = (repeat.times.len() + 1, repeat.times.last().copied().unwrap_or(at_ms));
+        let number = session.send_repeatedly(draft, repeat).map_err(failed("Sending it later"))?;
+        let [first, last] = [at_ms, last_ms].map(|at_ms| crewcraft_desktop_ui::shown_time(Some(clock), at_ms));
+        return Ok(format!("It is sent {times} times, first {first}, last {last}. It waits as number {number}."));
+    }
     let number = session.send_later(draft).map_err(failed("Sending it later"))?;
     Ok(format!("It is sent {}. It waits as number {number}.", crewcraft_desktop_ui::shown_time(Some(clock), at_ms)))
 }
@@ -305,9 +394,56 @@ fn waiting(session: &mut SignedInSession, rest: &str) -> Result<String, String> 
         let at = if one.at_ms == 0 { "now".to_owned() } else { crewcraft_desktop_ui::shown_time(clock, one.at_ms) };
         let stopped = one.stopped.map(|why| format!(" ({})", crewcraft_desktop_ui::later::stopped_words(why))).unwrap_or_default();
         let files = if one.files == 0 { String::new() } else { format!(" [files: {}]", one.files) };
-        format!("{} {at} {}{stopped}: {}{files}", one.number, printable(&one.room), printable(&one.text.replace('\n', " ")))
+        let again = one.again.as_ref().zip(clock).map(|(again, clock)| format!(" ({})", crewcraft_desktop_ui::later::again_words(clock, again)));
+        let again = again.unwrap_or_default();
+        format!("{} {at} {}{again}{stopped}: {}{files}", one.number, printable(&one.room), printable(&one.text.replace('\n', " ")))
     };
     Ok(waiting.iter().map(line).collect::<Vec<_>>().join("\n"))
+}
+
+/// `suggestions [send|delete <number>]`, `suggestions send <number> <other text>` and `suggestions later <number> <time>`
+/// (task T553): the messages that services suggest to the person, who alone sends them.
+fn suggestions(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    const USAGE: &str =
+        "Use suggestions, suggestions send <number> [<other text>], suggestions later <number> <YYYY-MM-DD HH:MM> or suggestions delete <number>.";
+    let clock = crate::local_clock::clock();
+    let suggested = session.suggestions().map_err(failed("What is suggested"))?;
+    if !rest.is_empty() {
+        let (what, rest) = rest.split_once(' ').ok_or(USAGE)?;
+        let (number, more) = rest.split_once(' ').map_or((rest, ""), |(number, more)| (number, more.trim()));
+        let number = number.parse::<u64>().map_err(|_| USAGE)?;
+        let one = suggested.iter().find(|one| one.number == number).ok_or("Nothing is suggested under that number.")?;
+        let (act, done) = match (what, more) {
+            ("send", "") => (Act::Change { number, at_ms: 0, text: one.text.clone() }, "It is being sent."),
+            ("send", other) => (Act::Change { number, at_ms: 0, text: other.to_owned() }, "It is being sent."),
+            ("later", time) if !time.is_empty() => {
+                let at_ms = crewcraft_desktop_ui::later::read_time(clock, time)?;
+                (Act::Change { number, at_ms, text: one.text.clone() }, "It waits for its time: see waiting.")
+            }
+            ("delete", "") => (Act::Remove(number), "It is not sent."),
+            _ => return Err(USAGE.into()),
+        };
+        session.waiting(Some(act)).map_err(failed("Doing that"))?;
+        return Ok(done.into());
+    }
+    if suggested.is_empty() {
+        return Ok("No service suggests a message.".into());
+    }
+    let line = |one: &Suggested| {
+        let shown = |label: &str, text: &str| {
+            if text.is_empty() { String::new() } else { format!("\n    {label}: {}", printable(&text.replace('\n', " "))) }
+        };
+        let (by, room) = (printable(&one.by), printable(&one.room));
+        let at = crewcraft_desktop_ui::shown_time(Some(clock), one.made_ms);
+        format!(
+            "{} {at} {by} to {room}: {}{}{}",
+            one.number,
+            printable(&one.text.replace('\n', " ")),
+            shown("Answers", &one.answers),
+            shown("Note", &one.note)
+        )
+    };
+    Ok(suggested.iter().map(line).collect::<Vec<_>>().join("\n"))
 }
 
 /// `report <cursor> [<why>]`: tell the moderators about the message there.
@@ -545,6 +681,119 @@ fn read_absence(clock: crewcraft_desktop_ui::Clock, what: &str) -> Result<Absenc
     read().ok_or_else(|| "Use out-of-office [from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>], or out-of-office off.".into())
 }
 
+/// `working-hours`: when the person and those around them work; `working-hours <days> <from> <until>`: the person works then, in
+/// the time zone of this computer; `working-hours off`: they do not say when.
+fn working_hours(session: &mut SignedInSession, what: &str) -> Result<String, String> {
+    if !session.work_hours_offered() {
+        return Err("This server does not keep when people work.".into());
+    }
+    let clock = crate::local_clock::clock();
+    if !what.is_empty() {
+        let hours = if what == "off" { None } else { Some(read_hours(crewcraft_desktop_ui::offset_here(clock), what)?) };
+        session.give_work_hours(hours).map_err(failed("Setting them"))?;
+    }
+    let Some((_, all)) = session.work_hours(0).map_err(failed("Asking when people work"))? else { return Ok(String::new()) };
+    let words = |hours: &Hours| crewcraft_desktop_ui::hours_words(Some(clock), hours);
+    let own = all.own.as_ref().map_or("You do not say when you work.".to_owned(), |hours| format!("You: {}", words(hours)));
+    let others = all.people.iter().map(|(person, hours)| {
+        let now = if crewcraft_desktop_ui::works_next(hours, (clock.now_ms)()).is_none() { "" } else { ". Not working now" };
+        format!("{}: {}{now}", printable(person), words(hours))
+    });
+    Ok(std::iter::once(own).chain(others).collect::<Vec<_>>().join("\n"))
+}
+
+fn ask_directory(session: &mut SignedInSession, ask: DirectoryAsk) -> Result<Option<DirectoryAnswer>, String> {
+    if !session.directory_offered() {
+        return Err("This server has no directory of its people.".into());
+    }
+    session.directory(ask.clone()).map_err(|error| match error {
+        LabError::Chat(ChatError::Rejected(code)) => crate::worker::directory_refusal(code, &ask).to_owned(),
+        error => failed("Asking the directory")(error),
+    })
+}
+
+fn person_line(entry: &Person) -> String {
+    let work = crewcraft_desktop_ui::work_words(&entry.details);
+    let work = if work.is_empty() { work } else { format!(": {work}") };
+    printable(&format!("{}{work}", crewcraft_desktop_ui::person_words(entry)))
+}
+
+/// `people`: the people of the server; `people <words>`: those with every word in their name, address, title, department or
+/// location.
+fn people(session: &mut SignedInSession, query: &str) -> Result<String, String> {
+    let Some(DirectoryAnswer::Found { people, more }) = ask_directory(session, DirectoryAsk::Find { query: query.to_owned() })? else {
+        return Ok(String::new());
+    };
+    let mut lines: Vec<String> = people.iter().map(person_line).collect();
+    if people.is_empty() {
+        lines.push("Nobody matches.".into());
+    } else if more {
+        lines.push("There are more: add words to find others.".into());
+    }
+    Ok(lines.join("\n"))
+}
+
+/// `card`: the person's own card; `card <address>`: that person's; `card <field> <text>`: the person's own `field` is that from
+/// now on, `none` for nothing.
+fn card(session: &mut SignedInSession, what: &str) -> Result<String, String> {
+    let (word, text) = what.split_once(' ').unwrap_or((what, ""));
+    let field = Field::from_word(word);
+    if field.is_some() && text.trim().is_empty() {
+        return Err(format!("Use card {word} <text>, or card {word} none."));
+    }
+    let address = if field.is_some() { String::new() } else { what.to_lowercase() };
+    let read = |session: &mut SignedInSession| match ask_directory(session, DirectoryAsk::Card { address: address.clone() })? {
+        Some(DirectoryAnswer::Card(card)) => Ok(*card),
+        _ => Err("The server did not answer with a card.".to_owned()),
+    };
+    let mut card = read(session)?;
+    if let Some(field) = field {
+        if card.is_fixed(field) {
+            return Err(format!("The administrator gave your {word}, so you cannot change it."));
+        }
+        card.person.details.set(field, if text.trim() == "none" { "" } else { text.trim() });
+        ask_directory(session, DirectoryAsk::Give { details: card.person.details })?;
+        card = read(session)?;
+    }
+    Ok(card_text(&card))
+}
+
+fn card_text(card: &Card) -> String {
+    let mut lines = vec![card.person.address.clone()];
+    for field in Field::ALL {
+        let text = card.person.details.get(field);
+        if !text.is_empty() && field != Field::Manager {
+            lines.push(format!("{}: {text}{}", field.word(), if card.is_fixed(field) { " (given by the administrator)" } else { "" }));
+        }
+    }
+    lines.extend(card.manager.iter().map(|manager| format!("reports to: {}", person_line(manager))));
+    lines.extend(card.reports.iter().map(|entry| format!("reports to them: {}", person_line(entry))));
+    if card.more {
+        lines.push("More people report to them.".into());
+    }
+    lines.iter().map(|line| printable(line)).collect::<Vec<_>>().join("\n")
+}
+
+/// `<days> <from> <until>`, such as `mon-fri 08:00 17:00` or `mon,wed,sat-sun 22:00 6:00`.
+fn read_hours(offset: i16, what: &str) -> Result<Hours, String> {
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let day = |name: &str| DAYS.iter().position(|day| name.eq_ignore_ascii_case(day));
+    let read = || {
+        let [days, from, to] = what.split_whitespace().collect::<Vec<_>>().try_into().ok()?;
+        let mut on = 0;
+        for part in str::split(days, ',') {
+            let (first, last) = part.split_once('-').unwrap_or((part, part));
+            let (first, last) = (day(first)?, day(last)?);
+            // `sat-mon` goes past the end of the week.
+            (0..=(last + 7 - first) % 7).for_each(|days| on |= 1 << ((first + days) % 7));
+        }
+        let hours =
+            Hours { days: on, from: crewcraft_desktop_ui::quiet::parse_time(from)?, to: crewcraft_desktop_ui::quiet::parse_time(to)?, offset };
+        hours.valid().then_some(hours)
+    };
+    read().ok_or_else(|| "Use working-hours <days> <HH:MM> <HH:MM>, such as mon-fri 08:00 17:00, or working-hours off.".into())
+}
+
 /// `calls`: the newest calls of all the person's rooms; `calls missed`: only those they missed.
 fn calls(session: &mut SignedInSession, missed: bool) -> Result<String, String> {
     if !session.call_history_offered() {
@@ -700,7 +949,7 @@ fn files(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String
 }
 
 /// What a room is called, once the room list was read: a direct message by its person.
-fn label(session: &SignedInSession, room: &str) -> String {
+pub(crate) fn label(session: &SignedInSession, room: &str) -> String {
     let person = session.direct_people().get(room).map(String::as_str).filter(|person| !person.is_empty());
     printable(person.or_else(|| session.room_details().get(room).map(|(name, _)| name.as_str())).unwrap_or(room))
 }

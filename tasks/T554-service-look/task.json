@@ -1,0 +1,49 @@
+{
+  "id": "T554-service-look",
+  "title": "A service reads any room where the operator allows it",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "apps/crewcraft/src/service_read_json.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/look_into.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/tests/t495_look_into_window.rs",
+    "crates/proto/src/look_into.rs",
+    "crates/proto/src/more.rs",
+    "crates/server-core/src/account_op.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/look_into.rs",
+    "crates/server-core/src/new_room.rs",
+    "crates/server-core/tests/t443_mentions_only.rs",
+    "crates/server-core/tests/t447_sections.rs",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t554_service_look.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t554_service_look",
+  "depends_on": [
+    "T495-moderator-reads",
+    "T553-suggested-messages"
+  ],
+  "spec": "An operator lets a service account read rooms it is not in with `crewcraft-server service-look <data> <service> on|off`, off at first (account journal record 23, audited). The service then asks what a moderator asks (request 94 of T495) and gets the same pages, but every direct message is to it like a room there is not. Each list and page is in the audit log under the service's name before it is sent. `crewcraft service look <store> rooms [<words>]` prints the rooms, and `... room <room> [<after>]` the messages after a number or the newest ones, one JSON object a line. While a service may do this the server grants the second feature word's bit 134217728, and the app says so under the members of every room that is no direct message.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/look_into.rs",
+    "crates/proto/src/look_into.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "docs/SERVER.md"
+  ]
+}

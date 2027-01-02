@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_proto::push::REACTIONS;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_server_core::import::{Bundle, BundleFile, BundleMessage, BundleRoom, Report, RoomKind};
 use crewcraft_server_core::import_details::BundleReaction;
 use crewcraft_server_core::inside::{self, Outside};
@@ -209,13 +210,13 @@ fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// One reaction, by its name in any case (`push::REACTIONS`).
+/// One reaction: one of `push::REACTIONS` by its name in any case, or any emoji.
 fn reaction(value: &Value, at: &str) -> io::Result<BundleReaction> {
     let reaction = object(value, at, &["author", "reaction"], &[])?;
     let name = string(reaction, "reaction", at)?;
-    let known = (1u8..).zip(REACTIONS).find(|(_, known)| known.eq_ignore_ascii_case(name));
-    let (code, _) = known.ok_or_else(|| invalid(format!("{at}: reaction {name:?} is not one of {}", REACTIONS.join(", ").to_lowercase())))?;
-    Ok(BundleReaction { reaction: code, author: address(string(reaction, "author", at)?) })
+    let refused = || invalid(format!("{at}: reaction {name:?} is not one of {}, nor an emoji", REACTIONS.join(", ").to_lowercase()));
+    let known = Reaction::of_words(name).ok_or_else(refused)?;
+    Ok(BundleReaction { reaction: known, author: address(string(reaction, "author", at)?) })
 }
 
 fn address(raw: &str) -> String {

@@ -24,7 +24,7 @@ use crewcraft_server_core::connection::Connection;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::room::Role;
 use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
-use std::io::Write;
+use std::io::{Read, Write};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::media::{Direction, MediaKind};
 use str0m::net::{Protocol, Receive};
@@ -388,20 +388,32 @@ fn unfinished_handshakes_do_not_keep_the_chat_server_out() {
     let before = idle();
     let roots = crewcraft_tls::pem::roots(media_ca.pem.as_bytes()).unwrap();
     let identity = crewcraft_tls::pem::identity(chat_cert.as_bytes(), chat_key.as_bytes()).unwrap();
-    let tcp = TcpStream::connect(address).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let tls = crewcraft_tls::client_config(roots, Some(identity)).unwrap();
-    let mut chat = crewcraft_tls::connect(tcp, tls, MEDIA.try_into().unwrap()).unwrap();
-    // A made-up credential is refused, but it is answered.
-    let mut ask = |seq: u64| {
-        let join = encode_control(&ControlMessage::Join { seq, call: 1, credential: vec![1], offer: "v=0".to_owned() }).unwrap();
-        chat.write_all(&encode(&join).unwrap()).and_then(|()| chat.flush()).expect("the chat server was not let in");
-        let answer = read_frame(&mut chat, MAX_CONTROL_MESSAGE).expect("the chat server was not let in").expect("the connection was closed");
-        assert!(matches!(decode_control(answer.payload()), Ok(ControlMessage::JoinRefused { seq: answered, .. }) if answered == seq));
+    let connect = || {
+        let tcp = TcpStream::connect(address).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        crewcraft_tls::connect(tcp, tls.clone(), MEDIA.try_into().unwrap()).map_err(|error| std::io::Error::other(error.to_string()))
     };
-    ask(1);
+    // A made-up credential is refused, but it is answered.
+    fn ask(chat: &mut (impl Read + Write), seq: u64) -> std::io::Result<()> {
+        let join = encode_control(&ControlMessage::Join { seq, call: 1, credential: vec![1], offer: "v=0".to_owned() }).unwrap();
+        chat.write_all(&encode(&join).unwrap()).and_then(|()| chat.flush())?;
+        let answer = read_frame(chat, MAX_CONTROL_MESSAGE)?.ok_or(std::io::ErrorKind::UnexpectedEof)?;
+        assert!(matches!(decode_control(answer.payload()), Ok(ControlMessage::JoinRefused { seq: answered, .. }) if answered == seq));
+        Ok(())
+    }
+    // A newcomer is turned away while as many connections as may wait are still being closed, so the chat server tries
+    // again, as it does outside a test. All its tries end before the first of the others runs out of time.
+    let flooded = Instant::now();
+    let mut chat = loop {
+        match connect().and_then(|mut chat| ask(&mut chat, 1).map(|()| chat)) {
+            Ok(chat) => break chat,
+            Err(error) => assert!(flooded.elapsed() < Duration::from_secs(4), "the chat server was not let in: {error}"),
+        }
+    };
+    // Once let in, it keeps its place.
     let after = idle();
-    ask(2);
+    ask(&mut chat, 2).expect("the chat server lost its place");
 
     drop((before, after));
     stop.store(true, Ordering::Release);

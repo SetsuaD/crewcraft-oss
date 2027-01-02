@@ -22,6 +22,9 @@
 //! (`PageRequest`); `PhoneApp::with_pages` opens the page after the next frame, closes it when the app no longer waits
 //! for it, and tells the app to stop waiting when the person has left the page.
 //!
+//! VoiceOver (T582): AccessKit gives UIKit the window's controls. Its double tap arrives as a click; `PhoneApp` asks for the
+//! focus as well, so that a text field gets the keyboard.
+//!
 //! Called by: `main.rs` on iOS (`run`). Calls: `app::DesktopApp`, `crewcraft_ios_links`, and UIKit through its Rust
 //! bindings (`objc2-ui-kit`, whose calls used here are safe), on iOS only; everything else is plain Rust, tested
 //! everywhere. The Secure Enclave key (T422) is in `ios_keys`.
@@ -30,6 +33,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+pub use crewcraft_desktop_ui::appearance::Device;
 use crewcraft_ios_links::LinkInbox;
 use eframe::egui::{self, SafeAreaInsets, epaint::MarginF32};
 
@@ -68,13 +72,15 @@ pub struct Screen {
     pub keyboard_height: f32,
     /// Whether the phone is set to dark colors, if it says. winit reports this on neither kind of phone.
     pub dark: Option<bool>,
+    /// The phone's other settings that the window follows, if it says (T583, T584).
+    pub device: Option<Device>,
 }
 
 fn points(value: f32) -> f32 {
     if value.is_finite() { value.max(0.0) } else { 0.0 }
 }
 
-/// The insets egui lays the window out within: the safe area, with the bottom raised to the keyboard's top edge
+/// The insets egui lays the window out within, in the phone's points: the safe area, with the bottom raised to the keyboard's top edge
 /// whenever the keyboard covers more of the screen than the safe area does.
 pub fn insets(screen: &Screen) -> SafeAreaInsets {
     let height = points(screen.height);
@@ -94,6 +100,9 @@ pub type ReadScreen = fn() -> Option<Screen>;
 /// Tells the phone whether the app is dark behind the phone's own bars, so that their icons can be read there; false when
 /// it cannot be told yet.
 pub type SetBars = fn(dark: bool) -> bool;
+
+/// Tells the app how the phone is set to show programs (`DesktopApp::device_is`).
+pub type TellDevice<A> = fn(&mut A, &egui::Context, Device);
 
 /// Hands a link the app was opened with to the app; true when it was an invitation link (`DesktopApp::open_link`).
 pub type OpenLink<A> = fn(&mut A, &str) -> bool;
@@ -169,6 +178,9 @@ pub struct PhoneApp<A> {
     /// How the phone is told what is behind its bars (`with_bars`), and whether that was dark when it was last told.
     bars: Option<SetBars>,
     bars_dark: Option<bool>,
+    /// How the app is told the phone's settings (`with_device`), and what it was told last.
+    tell_device: Option<TellDevice<A>>,
+    device: Option<Device>,
     /// Whether a text field had the keyboard focus in the last frame.
     typing: bool,
     /// Frames left to keep reading the insets after the keyboard or the insets moved.
@@ -198,6 +210,8 @@ impl<A: eframe::App> PhoneApp<A> {
             system: None,
             bars: None,
             bars_dark: None,
+            tell_device: None,
+            device: None,
             typing: false,
             settle: 0,
             focus_tries: if focus_first_field { FOCUS_TRIES } else { 0 },
@@ -214,6 +228,12 @@ impl<A: eframe::App> PhoneApp<A> {
     /// Keep the phone's own bars readable over the app's colors with `set`.
     pub fn with_bars(mut self, set: SetBars) -> Self {
         self.bars = Some(set);
+        self
+    }
+
+    /// Have the app follow the phone's settings: `tell` it at the start and at each change.
+    pub fn with_device(mut self, tell: TellDevice<A>) -> Self {
+        self.tell_device = Some(tell);
         self
     }
 
@@ -261,15 +281,37 @@ impl<A: eframe::App> PhoneApp<A> {
     }
 }
 
+/// A phone's screen reader activates what it reads with a double tap, and has no other request for the focus (task T582).
+/// egui answers with a click, which gives a text field neither the focus nor the keyboard, so ask for both.
+fn focus_what_is_activated(raw_input: &mut egui::RawInput) {
+    use egui::accesskit::{Action, ActionRequest};
+    let focus = raw_input.events.iter().filter_map(|event| match event {
+        egui::Event::AccessKitActionRequest(request) if request.action == Action::Click => {
+            Some(egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, data: None, ..request.clone() }))
+        }
+        _ => None,
+    });
+    let focus: Vec<_> = focus.collect();
+    raw_input.events.extend(focus);
+}
+
 impl<A: eframe::App> eframe::App for PhoneApp<A> {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.take_link(ctx);
         self.inner.raw_input_hook(ctx, raw_input);
+        focus_what_is_activated(raw_input);
         if let Some(screen) = (self.read)() {
-            let insets = insets(&screen);
+            // The phone's points are not the window's while the person has everything drawn larger or smaller (T575).
+            let insets = SafeAreaInsets(insets(&screen).0 / ctx.zoom_factor());
             raw_input.safe_area_insets = Some(insets);
             if let Some(dark) = screen.dark {
                 self.system = Some(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            }
+            if let (Some(tell), Some(device)) = (self.tell_device, screen.device)
+                && self.device != Some(device)
+            {
+                self.device = Some(device);
+                tell(&mut self.inner, ctx, device);
             }
             if self.last != Some(insets) {
                 self.last = Some(insets);
@@ -288,6 +330,10 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
             self.focus_tries -= 1;
             focus_step(ctx, raw_input);
         }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.inner.logic(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -432,6 +478,12 @@ fn read_uikit() -> Option<Screen> {
             keyboard_top: keyboard.origin.y as f32,
             keyboard_height: keyboard.size.height as f32,
             dark: crewcraft_ios_links::phone_is_dark(),
+            device: Some(Device {
+                // What iOS makes of 100 points of ordinary text; the cast keeps to what fits.
+                text_size: Some(objc2_ui_kit::UIFontMetrics::defaultMetrics().scaledValueForValue(100.0).round() as u16),
+                high_contrast: objc2_ui_kit::UIAccessibilityDarkerSystemColorsEnabled(),
+                less_motion: objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled(),
+            }),
         });
     }
     None
@@ -642,7 +694,8 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
             let phone = PhoneApp::new(app, focus_first_field)
                 .with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link)
                 .with_pages(request, OVER_THE_APP)
-                .with_bars(crewcraft_ios_links::set_dark);
+                .with_bars(crewcraft_ios_links::set_dark)
+                .with_device(crate::app::DesktopApp::device_is);
             #[cfg(feature = "selftest")]
             let phone = OpensLinkAfterTest { inner: phone, opened: false };
             Ok(Box::new(phone))

@@ -24,6 +24,7 @@ pub const MAX_GRACE_SECS: u64 = 24 * 60 * 60;
 pub enum Capability {
     Use,
     Moderate,
+    Administer,
     Respond,
     Dispatch,
 }
@@ -34,6 +35,7 @@ impl Capability {
         match name {
             "use" => Some(Capability::Use),
             "moderate" => Some(Capability::Moderate),
+            "administer" => Some(Capability::Administer),
             "respond" => Some(Capability::Respond),
             "dispatch" => Some(Capability::Dispatch),
             _ => None,
@@ -44,6 +46,7 @@ impl Capability {
         match self {
             Capability::Use => "use",
             Capability::Moderate => "moderate",
+            Capability::Administer => "administer",
             Capability::Respond => "respond",
             Capability::Dispatch => "dispatch",
         }

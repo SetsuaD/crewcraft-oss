@@ -4,7 +4,8 @@
 //! `leave`): only the operator does that, and no other way of adding a member accepts a service's address. Since task
 //! T620i, removing a service also takes it out of the rooms it is in. Task T622b adds letting a service read a room it
 //! is in (`reading`), and the list of its rooms (`rooms_of`). Task T519 adds making the room for a person's notices before
-//! the first one (`notice_room`).
+//! the first one (`notice_room`), task T552 letting people write to a service directly (`direct`), and task
+//! T554 letting one read rooms it is not in (`look`).
 //!
 //! Owns: these operations on an open account store and room store, their lines in the audit log (`Record`, task
 //! T620k), and the sentence an operator reads when one is refused.
@@ -14,6 +15,7 @@
 use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
 use crewcraft_server_core::devices::DeviceError;
 use crewcraft_server_core::durable::{DurableError, DurableServer};
+use crewcraft_server_core::members::MemberError;
 use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::room::{Role, RoomError};
 use crewcraft_server_core::room_service::ServiceError;
@@ -63,6 +65,7 @@ pub fn explain_invite(name: &str, error: &AdminError) -> String {
 /// - `service.revoke <service> device <number>`
 /// - `service.join <service> <room> by <owner>`, `service.leave <service> <room> by <owner or the service>`
 /// - `service.read <service> <room> on by <owner>`, or `off`
+/// - `service.direct <service> on`, or `off` (T552), and `service.look <service> on`, or `off` (T554)
 /// - `service.notice-room <service> <room> for <person>`, and `pinned` when it was put at the top of their list (T519)
 /// - `service.enroll <service> device <number>`, by the service itself (`lab_bootstrap`).
 #[derive(Clone, Copy)]
@@ -219,6 +222,53 @@ pub fn reading<L: AppendLog>(
     Ok(changed)
 }
 
+/// Let the service `name` post in `room`, or only suggest messages there, in the name of `owner`, who must be an owner there
+/// (task T555). The room gets a line that says it. `Ok(false)` when it was so already.
+pub fn posting<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    name: &str,
+    room: &str,
+    owner: &str,
+    on: bool,
+) -> Result<bool, String> {
+    if !accounts.service(name).is_some_and(|account| !account.removed) {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let changed = rooms.let_service_post(room, owner, &service::address(name), on, record.now_ms).map_err(|error| match error {
+        MemberError::NoSuchRoom => format!("there is no room {room}"),
+        MemberError::Fixed => format!("{room} is a conversation of the people in it, where this cannot be said"),
+        MemberError::NotAllowed => format!("{owner} is not an owner of {room}; only an owner decides which service posts there"),
+        other => format!("the room store refused: {other:?}"),
+    })?;
+    if changed {
+        let done = format!("the service {name} {} {room}", if on { "may post in" } else { "may only suggest messages in" });
+        record.operator(&done, &["service.post", name, room, if on { "on" } else { "off" }, "by", owner])?;
+    }
+    Ok(changed)
+}
+
+/// Let people write to the service `name` directly, or no longer (task T552). `Ok(false)` when it was so already.
+pub fn direct<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, name: &str, on: bool) -> Result<bool, String> {
+    let changed = accounts.set_service_direct(name, on).map_err(|error| explain(name, &error))?;
+    if changed {
+        let done = format!("people {} write to the service {name}", if on { "may" } else { "may no longer" });
+        record.operator(&done, &["service.direct", name, if on { "on" } else { "off" }])?;
+    }
+    Ok(changed)
+}
+
+/// Let the service `name` read rooms it is not in, or no longer (task T554). `Ok(false)` when it was so already.
+pub fn look<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, name: &str, on: bool) -> Result<bool, String> {
+    let changed = accounts.set_service_looks(name, on).map_err(|error| explain(name, &error))?;
+    if changed {
+        let done = format!("the service {name} {} read rooms it is not in", if on { "may" } else { "may no longer" });
+        record.operator(&done, &["service.look", name, if on { "on" } else { "off" }])?;
+    }
+    Ok(changed)
+}
+
 /// Make the room in which the service `name` will post its notices for `person` under `room_name`, before the first one,
 /// and with `pin` put it at the top of their list (task T519). Returns the sentence that says what is so now.
 pub fn notice_room<L: AppendLog>(
@@ -255,7 +305,7 @@ pub fn notice_room<L: AppendLog>(
     Ok(format!("{}{}.", done[..1].to_uppercase(), &done[1..]))
 }
 
-/// The rooms the service `name` is in, as the lines `service-rooms` prints (task T622b): `room TAB reads or posts TAB
+/// The rooms the service `name` is in, as the lines `service-rooms` prints (task T622b): `room TAB what it may do TAB
 /// one of its owners TAB the room's name`, as many as fit in `budget` bytes, and then how many did not. The room's short
 /// name and an owner are what the other service commands ask for, also for a room the service made for a person.
 pub fn rooms_of<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, name: &str, budget: usize) -> Result<String, String> {
@@ -265,7 +315,12 @@ pub fn rooms_of<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer,
     let line = |found: &crewcraft_server_core::service_reads::ServiceRoom| {
         let members = rooms.server().room(&found.slug).map(|room| room.members()).unwrap_or_default();
         let owner = members.into_iter().find(|(_, role)| *role == Role::Owner).map(|(owner, _)| owner).unwrap_or_default();
-        let reads = if found.reads { "reads" } else { "posts" };
+        let reads = match (found.reads, found.posts) {
+            (true, true) => "reads",
+            (false, true) => "posts",
+            (true, false) => "reads, suggests",
+            (false, false) => "suggests",
+        };
         format!("{}\t{reads}\t{owner}\t{}\n", found.slug, rooms.server().room_name(&found.slug).unwrap_or_default())
     };
     Ok(fitting(&rooms.service_rooms(&service::address(name)).iter().map(line).collect::<Vec<_>>(), budget))

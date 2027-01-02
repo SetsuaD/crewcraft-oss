@@ -1,0 +1,29 @@
+{
+  "id": "T651-move-a-call-here",
+  "title": "Move a call to this device",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/calls_page.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/held_calls.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/window_fits.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t651_move_call_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t651_move_call_window",
+  "depends_on": [
+    "T649-call-on-hold",
+    "T480-calls-page"
+  ],
+  "spec": "A person who is in a call with another device, and has it neither open nor on hold here, is offered to move it here (REQUIREMENTS 2.5, docs/CALLS.md): \"Move call here\" in the room's header, on the page of calls and in the Ctrl+K box, with \"In call on another device\" in the header. It joins the call, as before, and the other device says that the call goes on elsewhere. A call the person just left here is offered as one to join, without waiting for the next read of the room.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "docs/REQUIREMENTS.md"
+  ]
+}

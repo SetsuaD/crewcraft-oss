@@ -2,17 +2,23 @@
 //! a command by its name, and the list of the keys. `Do` names each command once; the keys, the box and the list all read
 //! it from here, and `run` does it the way its button does.
 
-use egui::{Align2, Button, Context, Event, Grid, Id, InputState, Key, KeyboardShortcut, Modifiers, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Context, Event, Grid, Id, InputState, Key, KeyboardShortcut, Modifiers, RichText, ScrollArea, Ui, vec2};
 
 use crewcraft_client_core::room_view::RoomSetting;
+use crewcraft_client_core::rules::Doing;
 use crewcraft_proto::activity::ActivityFilter;
 use crewcraft_ui_model::Command;
 
+use super::colors::Sizing;
+use super::new_room::Making;
 use super::room_list::{Group, Listed, Show};
-use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, format_bar, live_label, room_label};
+use super::{Action, PhonePane, Return, Window, app_bar_button, format_bar, live_label, phone_layout, room_label};
 
 /// The most rooms the box lists; what is typed narrows them down.
 const MOST_ROOMS: usize = 8;
+
+/// Below this width the list of the keys has what a key does under it, not beside it.
+const TWO_COLUMNS: f32 = 440.0;
 
 /// Something the window can do by a key or by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,13 +34,16 @@ enum Do {
     Search,
     Direct,
     NewRoom,
+    NewTeam,
+    NewChannel,
     PreviousRoom,
     NextRoom,
     NextUnread,
-    RoomsOrMessage,
+    NextPart,
     Attach,
     Format,
     Members,
+    Library,
     Read,
     Unread,
     Set(RoomSetting, bool),
@@ -45,11 +54,19 @@ enum Do {
     },
     Answer,
     JoinCall,
+    MoveCall,
     LeaveCall,
+    Hold,
+    Resume,
+    RingIn,
+    Groups,
+    LeaveGroup,
     Mute,
     Camera,
     Hand,
+    CallWindow,
     MuteOthers,
+    Presenters,
     Share,
     StopSharing,
     Sound,
@@ -61,15 +78,28 @@ enum Do {
     EndPause,
     Quiet,
     Colors,
+    Size(Sizing),
     About,
     Feedback,
     OwnDevices,
     Reports,
+    Administration,
+    ServerRooms,
+    ServerLook,
+    ServerRules,
+    ServerGroups,
     LookInto,
     Waiting,
     Poll,
+    Stickers,
+    EditTabs,
+    Emoji,
+    Record,
     Status,
     Away,
+    WorkHours,
+    People,
+    OwnCard,
     OpenSaved,
     ShowSaved,
     SignOut,
@@ -79,7 +109,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 20] = [
+const KEYS: [(Modifiers, Key, Do); 24] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -94,13 +124,21 @@ const KEYS: [(Modifiers, Key, Do); 20] = [
     (Modifiers::ALT, Key::ArrowUp, Do::PreviousRoom),
     (Modifiers::ALT, Key::ArrowDown, Do::NextRoom),
     (ALT_SHIFT, Key::ArrowDown, Do::NextUnread),
-    (Modifiers::NONE, Key::F6, Do::RoomsOrMessage),
+    (Modifiers::NONE, Key::F6, Do::NextPart),
     (Modifiers::COMMAND, Key::O, Do::Attach),
     (COMMAND_SHIFT, Key::M, Do::Members),
     (Modifiers::COMMAND, Key::D, Do::Mute),
     (COMMAND_SHIFT, Key::D, Do::Camera),
     (COMMAND_SHIFT, Key::H, Do::Hand),
+    (COMMAND_SHIFT, Key::O, Do::CallWindow),
+    // `size_keys` takes these, with others that come to the same.
+    (Modifiers::COMMAND, Key::Plus, Do::Size(Sizing::Larger)),
+    (Modifiers::COMMAND, Key::Minus, Do::Size(Sizing::Smaller)),
+    (Modifiers::COMMAND, Key::Num0, Do::Size(Sizing::Usual)),
 ];
+
+/// Those that count in the call's own window too.
+const CALL_KEYS: [Do; 4] = [Do::Mute, Do::Camera, Do::Hand, Do::CallWindow];
 
 /// Keys that belong to the control they are pressed in, which the list names too.
 const OTHER_KEYS: [(&str, &str); 4] = [
@@ -124,13 +162,16 @@ impl Do {
             Self::Search => "Search messages",
             Self::Direct => "Write a direct message",
             Self::NewRoom => "Make a new room",
+            Self::NewTeam => "Make a new team",
+            Self::NewChannel => "Add a channel to this team",
             Self::PreviousRoom => "Go to the previous room",
             Self::NextRoom => "Go to the next room",
             Self::NextUnread => "Go to the next unread room",
-            Self::RoomsOrMessage => "Switch between the rooms and the message box",
+            Self::NextPart => "Go to the next part of the window",
             Self::Attach => "Attach a file",
             Self::Format => "Show or hide the buttons that format a message",
             Self::Members => "Show or hide the members of this room",
+            Self::Library => "Open the library of this room",
             Self::Read => "Mark this room as read",
             Self::Unread => "Mark this room as unread",
             Self::Set(RoomSetting::Pinned, true) => "Pin this room to the top",
@@ -150,11 +191,19 @@ impl Do {
             Self::Call { video: true } => "Start a video call in this room",
             Self::Answer => "Answer the call that rings",
             Self::JoinCall => "Join the call in this room",
+            Self::MoveCall => "Move the call in this room to this device",
             Self::LeaveCall => "Leave the call",
+            Self::Hold => "Put the call on hold",
+            Self::RingIn => "Add somebody to the call, or hand it over",
+            Self::Groups => "Split the call into small groups, or bring everybody back",
+            Self::LeaveGroup => "Leave your small group in the call",
+            Self::Resume => "Resume the call on hold",
             Self::Mute => "Mute or unmute your microphone in the call",
             Self::Camera => "Turn your camera on or off in the call",
             Self::Hand => "Raise your hand in the call, or lower it",
+            Self::CallWindow => "Pop out the call into its own window, or bring it back",
             Self::MuteOthers => "Mute everybody else in the call",
+            Self::Presenters => "Choose who presents in the call, and who may speak",
             Self::Share => "Share your screen with the call",
             Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
@@ -164,17 +213,32 @@ impl Do {
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
-            Self::Colors => "Choose light or dark colors, or a theme",
+            Self::Colors => "Choose light or dark colors, a theme, or the text size",
+            Self::Size(Sizing::Larger) => "Make text and buttons larger",
+            Self::Size(Sizing::Smaller) => "Make text and buttons smaller",
+            Self::Size(Sizing::Usual) => "Give text and buttons their usual size",
             Self::Feedback => "Send feedback about CrewCraft",
             Self::About => "Show the version and the open-source licenses",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::Status => "Set your status",
             Self::Away => "Say when you are out of office",
+            Self::WorkHours => "Set your working hours",
+            Self::People => "Find people and see their cards",
+            Self::OwnCard => "Show your card",
             Self::OpenSaved => "Open the file you saved last",
             Self::ShowSaved => "Show the file you saved last in its folder",
             Self::Poll => "Ask a poll",
+            Self::Stickers => "Put a sticker on the message",
+            Self::EditTabs => "Add or change a tab of this room",
+            Self::Emoji => "Put an emoji in the message",
+            Self::Record => "Record a voice message",
             Self::Waiting => "Show your messages waiting to be sent",
             Self::Reports => "Show the messages people reported",
+            Self::Administration => "Look after the people of this server",
+            Self::ServerRooms => "Look after the rooms of this server",
+            Self::ServerLook => "Set the look of the app for everybody",
+            Self::ServerRules => "Say what people may do on this server",
+            Self::ServerGroups => "Change the groups of people on this server",
             Self::LookInto => "Look into any room as a moderator",
             Self::SignOut => "Sign out",
         }
@@ -213,8 +277,22 @@ pub(crate) struct GoTo {
     give_back: Option<Id>,
     /// The message box had focus when it was last drawn.
     pub(crate) in_composer: bool,
+    /// Where the thread or the Members pane is, while one is beside the conversation.
+    pub(crate) beside: Option<egui::Rect>,
     /// The window has the phone's layout.
     pub(crate) narrow: bool,
+}
+
+impl GoTo {
+    /// What has the keyboard is in the pane beside the conversation.
+    fn in_beside(&self, ctx: &Context) -> bool {
+        let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+        let within = |control: egui::Response| {
+            // Not what lies over the window, such as the box for commands.
+            control.layer_id.order == egui::Order::Background && self.beside.is_some_and(|pane| pane.contains(control.rect.center()))
+        };
+        focused.is_some_and(within)
+    }
 }
 
 /// How well `label` fits what was typed, best first; `None` when a typed word is not in it.
@@ -266,26 +344,39 @@ impl Window {
         if self.direct.offered() {
             can.push(Do::Direct);
         }
-        if self.new_room.offered {
+        let makes = self.may(Doing::CreateRooms);
+        if self.new_room.offered && makes {
             can.push(Do::NewRoom);
         }
+        can.extend((self.teams.offered && makes).then_some(Do::NewTeam));
+        can.extend(self.room_shown().and_then(|room| self.teams.of(room)).filter(|team| self.takes_channels(team)).map(|_| Do::NewChannel));
         can.extend([Do::PreviousRoom, Do::NextRoom, Do::NextUnread]);
         can.extend(Show::ALL.into_iter().filter(|show| *show != self.show_rooms).map(Do::List));
         if self.sections.offered {
             can.push(Do::Sections);
         }
+        if self.area_open() || self.find.open {
+            can.extend((!self.go_to.narrow).then_some(Do::NextPart));
+        }
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
             let writes = self.has_message_box(room);
-            can.push(Do::RoomsOrMessage);
-            if writes && self.editing.is_none() && !self.phone_files.offered {
+            let sends = writes && self.editing.is_none() && self.may(Doing::SendFiles);
+            can.push(Do::NextPart);
+            if sends && !self.phone_files.offered {
                 can.push(Do::Attach);
+            }
+            if sends && self.voice.can_record() {
+                can.push(Do::Record);
             }
             if writes {
                 can.push(Do::Format);
             }
             if self.members.offered {
                 can.push(Do::Members);
+            }
+            if self.library.offered && !self.library_shows(room) {
+                can.push(Do::Library);
             }
             can.extend([Do::Read, Do::Unread]);
             can.extend([RoomSetting::Pinned, RoomSetting::Hidden].map(|setting| Do::Set(setting, !settings.get(setting))));
@@ -305,14 +396,23 @@ impl Window {
             match self.open_calls.get(room) {
                 _ if self.archived.contains(room) => {}
                 Some(open) if self.in_call.as_ref().is_some_and(|(of, call)| of == room && *call == open.call) => can.push(Do::LeaveCall),
-                Some(_) => can.push(Do::JoinCall),
+                Some(open) if self.held.has(open.call) => {}
+                Some(open) => can.push(if self.elsewhere(open) { Do::MoveCall } else { Do::JoinCall }),
+                None if !self.may_call(room) => {}
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
             }
         }
+        can.extend(self.can_hold().then_some(Do::Hold));
+        can.extend(self.can_ring_in().then_some(Do::RingIn));
+        can.extend(self.can_split().then_some(Do::Groups));
+        can.extend(self.in_group().then_some(Do::LeaveGroup));
+        can.extend((!self.held_calls().is_empty()).then_some(Do::Resume));
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
         can.extend(self.hand_up().map(|_| Do::Hand));
+        can.extend(self.call_popped_out().map(|_| Do::CallWindow));
         can.extend(self.leads_call().then_some(Do::MuteOthers));
+        can.extend(self.chooses_presenters().then_some(Do::Presenters));
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
         can.extend(self.tone_on().map(|_| Do::Tone));
@@ -323,12 +423,29 @@ impl Window {
         }
         can.extend(self.status_known().then_some(Do::Status));
         can.extend(self.absence_known().then_some(Do::Away));
-        can.extend(self.colors_offered().then_some(Do::Colors));
+        can.extend(self.work_hours_known().then_some(Do::WorkHours));
+        if self.directory.offered {
+            can.extend([Do::People, Do::OwnCard]);
+        }
+        if self.colors_offered() {
+            can.push(Do::Colors);
+            can.extend([Sizing::Larger, Sizing::Smaller, Sizing::Usual].map(Do::Size));
+        }
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
+        if self.administration.offered {
+            can.extend([Do::Administration, Do::ServerRooms]);
+        }
+        can.extend(self.sets_look().then_some(Do::ServerLook));
+        can.extend(self.sets_rules().then_some(Do::ServerRules));
+        can.extend(self.changes_groups().then_some(Do::ServerGroups));
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
-        can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| self.takes_posts(room))).then_some(Do::Poll));
+        let writes = self.rooms.selected().is_some_and(|room| self.takes_posts(room));
+        can.extend(writes.then_some(Do::Emoji));
+        can.extend((self.polls.offered && writes).then_some(Do::Poll));
+        can.extend((self.stickers.offered && writes).then_some(Do::Stickers));
+        can.extend(self.rooms.selected().is_some_and(|room| self.tabs.may_change(room)).then_some(Do::EditTabs));
         if let Some(opens) = self.saved_file_offers() {
             can.extend(opens.then_some(Do::OpenSaved));
             can.push(Do::ShowSaved);
@@ -339,10 +456,16 @@ impl Window {
         can
     }
 
+    /// Whether an area of the title bar is open, which is there instead of the rooms and the conversation.
+    pub(crate) fn area_open(&self) -> bool {
+        self.activity_filter.is_some() || self.calendar.open || self.saved_view || self.files_view.is_some() || self.calls_page.open
+    }
+
     /// Do it, as its button does. True when it says where the focus goes.
-    fn run(&mut self, what: Do) -> bool {
+    fn run(&mut self, ctx: &Context, what: Do) -> bool {
         let wide = !self.go_to.narrow;
         let shown = self.room_shown().map(str::to_owned);
+        let area = wide && (self.area_open() || self.find.open);
         let mut in_room = |command: fn(String) -> Command| {
             self.actions.extend(shown.clone().map(|room| Action::Room(command(room))));
             false
@@ -381,26 +504,58 @@ impl Window {
             }
             Do::Search if wide => self.focus_to = Some(Return::SearchBox),
             Do::Search => self.open_find(),
-            Do::Direct | Do::NewRoom => {
+            Do::Direct | Do::NewRoom | Do::NewTeam | Do::NewChannel => {
+                let team = self.room_shown().and_then(|room| self.teams.of(room));
+                let channel = team.map(|team| Making::Channel { team: team.team.clone(), name: team.name.clone() });
                 self.show_chat();
                 self.phone_pane = PhonePane::Chats;
-                if what == Do::Direct { self.open_direct(None) } else { self.open_new_room() }
+                match (what, channel) {
+                    (Do::Direct, _) => self.open_direct(None),
+                    (Do::NewChannel, Some(channel)) => self.open_form(channel),
+                    (Do::NewTeam, _) => self.open_form(Making::Team),
+                    _ => self.open_form(Making::Room),
+                }
             }
             Do::PreviousRoom | Do::NextRoom | Do::NextUnread => {
                 self.step_room(what);
                 return false;
             }
-            Do::RoomsOrMessage => {
+            Do::NextPart if area => {
+                if !self.go_to.in_beside(ctx) {
+                    self.focus_to = Some(Return::Area);
+                } else if self.find.open {
+                    self.focus_room = self.rooms.selected().map(str::to_owned);
+                } else if self.calendar.open {
+                    self.calendar.focus_button = true;
+                } else {
+                    let areas = [
+                        (self.activity_filter.is_some(), Return::Activity),
+                        (self.saved_view, Return::Saved),
+                        (self.files_view.is_some(), Return::Files),
+                        (self.calls_page.open, Return::Calls),
+                    ];
+                    self.focus_to = areas.into_iter().find_map(|(open, button)| open.then_some(button));
+                }
+            }
+            Do::NextPart => {
                 let writes = shown.as_ref().is_none_or(|room| self.has_message_box(room));
-                if wide && (self.go_to.in_composer || !writes) {
+                let on_from_box = self.go_to.in_composer || !writes;
+                if wide && on_from_box && self.go_to.beside.is_some() && !self.go_to.in_beside(ctx) {
+                    if shown.is_some_and(|room| self.members.shows(&room)) {
+                        self.members.focus();
+                    } else {
+                        self.focus_to = Some(Return::ThreadReply);
+                    }
+                } else if wide && (on_from_box || self.go_to.in_beside(ctx)) {
                     self.focus_room = shown;
                 } else if writes {
                     self.focus_to = Some(Return::Composer);
                 }
             }
             Do::Attach => {
-                self.attach_path.get_or_insert_default();
-                self.attach_focus = Some(true);
+                if let Some(room) = shown {
+                    self.attach_files(&room);
+                }
             }
             Do::Format => {
                 self.format_bar.open = !self.format_bar.open;
@@ -409,6 +564,11 @@ impl Window {
             Do::Members => {
                 if let Some(room) = shown {
                     self.toggle_members(&room);
+                }
+            }
+            Do::Library => {
+                if let Some(room) = shown {
+                    self.open_library(&room);
                 }
             }
             Do::Read => return in_room(|room| Command::Read { room }),
@@ -425,16 +585,36 @@ impl Window {
                 self.actions.extend(shown.map(|room| Action::Room(Command::SetRoomSetting { room, setting, on })));
                 return false;
             }
-            Do::JoinCall | Do::LeaveCall => {
+            Do::JoinCall | Do::MoveCall | Do::LeaveCall => {
                 if let Some(room) = shown
                     && let Some(call) = self.open_calls.get(&room).map(|open| open.call)
                 {
-                    let command = if what == Do::JoinCall { Command::CallJoin { room, call } } else { Command::CallLeave { room, call } };
+                    let command = if what == Do::LeaveCall { Command::CallLeave { room, call } } else { Command::CallJoin { room, call } };
                     self.actions.push(Action::Room(command));
                 }
                 return false;
             }
-            Do::Answer => self.answer(),
+            Do::Answer => self.answer(false),
+            Do::Hold => {
+                self.hold(None);
+                return false;
+            }
+            Do::RingIn => {
+                self.open_ring_in();
+                return false;
+            }
+            Do::Groups => {
+                self.open_groups();
+                return false;
+            }
+            Do::LeaveGroup => {
+                self.leave_group();
+                return false;
+            }
+            Do::Resume => {
+                self.resume_last();
+                return false;
+            }
             Do::Tone => {
                 self.toggle_tone();
                 return false;
@@ -455,10 +635,15 @@ impl Window {
                 self.toggle_hand();
                 return false;
             }
+            Do::CallWindow => {
+                self.toggle_call_window();
+                return false;
+            }
             Do::MuteOthers => {
                 self.call_act(crewcraft_client_core::call_acts::CallAct::MuteOthers);
                 return false;
             }
+            Do::Presenters => self.open_presenters(),
             Do::Share | Do::StopSharing => {
                 // The dialog, if there is one, opens only when the app has looked for the screens.
                 self.toggle_screen(self.go_to.before);
@@ -483,6 +668,10 @@ impl Window {
                 let opener = self.go_to.before.take();
                 self.open_sections(opener);
             }
+            Do::Size(sizing) => {
+                self.change_size(ctx, sizing);
+                return false;
+            }
             Do::Colors => {
                 let opener = self.go_to.before.take();
                 self.open_colors(opener);
@@ -500,9 +689,42 @@ impl Window {
                 self.open_own_devices(opener);
             }
             Do::Poll => self.new_poll(),
+            Do::Stickers => self.open_stickers(),
+            Do::EditTabs => {
+                if let Some(room) = self.rooms.selected().map(str::to_owned) {
+                    self.edit_tabs(&room);
+                }
+            }
+            Do::Emoji => self.open_emoji(),
+            Do::Record => {
+                if let Some(room) = shown {
+                    self.record(&room);
+                }
+                return self.recording();
+            }
             Do::Waiting => {
                 let opener = self.go_to.before.take();
                 self.open_waiting(opener);
+            }
+            Do::Administration => {
+                let opener = self.go_to.before.take();
+                self.open_administration(opener);
+            }
+            Do::ServerRooms => {
+                let opener = self.go_to.before.take();
+                self.open_server_rooms(opener);
+            }
+            Do::ServerLook => {
+                let opener = self.go_to.before.take();
+                self.open_server_look(opener);
+            }
+            Do::ServerRules => {
+                let opener = self.go_to.before.take();
+                self.open_server_rules(opener);
+            }
+            Do::ServerGroups => {
+                let opener = self.go_to.before.take();
+                self.open_server_groups(opener);
             }
             Do::LookInto => {
                 let opener = self.go_to.before.take();
@@ -519,6 +741,14 @@ impl Window {
             Do::Away => {
                 let opener = self.go_to.before.take();
                 self.open_absence(opener);
+            }
+            Do::WorkHours => {
+                let opener = self.go_to.before.take();
+                self.open_work_hours(opener);
+            }
+            Do::People | Do::OwnCard => {
+                let opener = self.go_to.before.take();
+                if what == Do::People { self.open_directory(opener) } else { self.open_card("", opener) }
             }
             Do::OpenSaved | Do::ShowSaved => {
                 self.actions.push(if what == Do::OpenSaved { Action::OpenSaved } else { Action::ShowSaved });
@@ -555,7 +785,7 @@ impl Window {
     pub(crate) fn go_to_room(&mut self, room: &str) {
         self.show_chat();
         self.results = None;
-        self.sections.unfold(room);
+        self.unfold(room);
         self.open_room(room, true);
         self.phone_pane = PhonePane::Conversation;
         self.announce(format!("Opened {}.", self.label(room)));
@@ -563,7 +793,7 @@ impl Window {
 
     /// Act on the keys pressed, before anything is drawn that would take them.
     pub(crate) fn command_keys(&mut self, ui: &mut Ui) {
-        self.go_to.narrow = ui.available_width() < PHONE_MAX_WIDTH;
+        self.go_to.narrow = phone_layout(ui);
         if self.go_to_open() || self.dialog_open() {
             return;
         }
@@ -572,7 +802,17 @@ impl Window {
         let pressed = ui.input_mut(|input| pressed.into_iter().find(|(modifiers, key, _)| take(input, *modifiers, *key)));
         if let Some((.., what)) = pressed {
             self.go_to.before = ui.memory(|memory| memory.focused());
-            self.run(what);
+            self.run(ui.ctx(), what);
+        }
+    }
+
+    /// The keys pressed in the call's own window.
+    pub(crate) fn call_keys(&mut self, ui: &mut Ui) {
+        self.size_keys(ui);
+        let can = self.can_do();
+        let pressed = KEYS.into_iter().filter(|(.., what)| CALL_KEYS.contains(what) && can.contains(what));
+        if let Some((.., what)) = ui.input_mut(|input| pressed.into_iter().find(|(modifiers, key, _)| take(input, *modifiers, *key))) {
+            self.run(ui.ctx(), what);
         }
     }
 
@@ -585,7 +825,7 @@ impl Window {
         let button = app_bar_button(ui, 40.0, self.go_to_open(), "Go to");
         if button.clicked() {
             self.go_to.before = Some(button.id);
-            self.run(Do::Find);
+            self.run(ui.ctx(), Do::Find);
         }
         button.on_hover_text(Do::Find.keys(ui.ctx()));
     }
@@ -621,6 +861,7 @@ impl Window {
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 48.0));
         let shown = egui::Modal::new(id).area(area).show(ui.ctx(), |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 60.0).min(460.0));
+            crate::touch_sized(ui);
             match dialog {
                 Dialog::Find => chosen = self.find_ui(ui),
                 Dialog::Keys => return self.keys_ui(ui),
@@ -629,7 +870,7 @@ impl Window {
         });
         if let Some(choice) = chosen {
             self.close_go_to();
-            if self.choose(choice) {
+            if self.choose(ui.ctx(), choice) {
                 self.go_to.give_back = None;
             }
         } else if shown.inner || shown.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -638,12 +879,12 @@ impl Window {
     }
 
     /// True when the choice says where the focus goes.
-    fn choose(&mut self, choice: Choice) -> bool {
+    fn choose(&mut self, ctx: &Context, choice: Choice) -> bool {
         match choice {
             Choice::Do(what) => {
                 // The list of the keys opens over the same place, so the same control gets focus back.
                 self.go_to.before = self.go_to.give_back;
-                return self.run(what);
+                return self.run(ctx, what);
             }
             Choice::Person(typed) => {
                 self.show_chat();
@@ -698,7 +939,7 @@ impl Window {
         let label = ui.label("Room, person or command");
         let id = ui.make_persistent_id("crewcraft-go-to-typed");
         let down = ui.memory(|memory| memory.has_focus(id)) && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown));
-        let typed = ui.add(TextEdit::singleline(&mut self.go_to.typed).id(id).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let typed = ui.add(crate::one_line(&mut self.go_to.typed).id(id).desired_width(f32::INFINITY)).labelled_by(label.id);
         if std::mem::take(&mut self.go_to.focus_first) {
             typed.request_focus();
         }
@@ -744,22 +985,30 @@ impl Window {
     /// The list of the keys. True when the person is done with it.
     fn keys_ui(&mut self, ui: &mut Ui) -> bool {
         ui.heading("Keyboard shortcuts");
+        ui.label("Some work only where there is something for them to do.");
         ScrollArea::vertical().id_salt("shortcuts").max_height(ui.ctx().content_rect().height() - 180.0).show(ui, |ui| {
             // Nothing in it takes the focus, so the arrows scroll it.
             let step = |key: Key, by: f32| ui.input(|input| input.num_presses(key)) as f32 * by;
             ui.scroll_with_delta(vec2(0.0, step(Key::ArrowUp, 60.0) + step(Key::ArrowDown, -60.0)));
-            Grid::new("crewcraft-shortcuts").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                let commands = KEYS.map(|(.., what)| (what.keys(ui.ctx()), what.label().to_owned()));
-                let others = OTHER_KEYS.map(|(keys, label)| (keys.to_owned(), label.to_owned()));
-                let formatting = format_bar::keys(ui.ctx());
-                for (keys, label) in commands.into_iter().chain(formatting).chain(others) {
+            let commands = KEYS.map(|(.., what)| (what.keys(ui.ctx()), what.label().to_owned()));
+            let others = OTHER_KEYS.map(|(keys, label)| (keys.to_owned(), label.to_owned()));
+            let all = commands.into_iter().chain(format_bar::keys(ui.ctx())).chain(others);
+            if ui.available_width() < TWO_COLUMNS {
+                for (keys, label) in all {
+                    ui.strong(keys);
+                    ui.label(label);
+                    ui.add_space(6.0);
+                }
+                return;
+            }
+            Grid::new("crewcraft-shortcuts").num_columns(2).min_row_height(0.0).spacing([24.0, 6.0]).show(ui, |ui| {
+                for (keys, label) in all {
                     ui.strong(keys);
                     ui.label(label);
                     ui.end_row();
                 }
             });
         });
-        ui.label("Some work only where there is something for them to do.");
         let done = ui.button("Done");
         if std::mem::take(&mut self.go_to.focus_first) {
             done.request_focus();

@@ -23,7 +23,7 @@
 //! so that nobody can make another person's camera send nothing else.
 //!
 //! Around this core (T363b): [`config`] reads `media.toml` and the chat server's key, [`serve`] drives the core from a
-//! UDP socket until told to stop, and [`intake`] is the seam requests come in through (joins, drops, ended calls). The
+//! UDP socket until told to stop ([`streams`] adds TCP connections, T363d), and [`intake`] is the seam requests come in through (joins, drops, ended calls). The
 //! binary, `apps/crewcraft-media-server` (T360b3), adds the chat server's control connection (mutual TLS), which feeds
 //! [`intake`]; it lives apart so this crate, the media path, stays pure Rust.
 
@@ -31,6 +31,7 @@ pub mod config;
 pub mod intake;
 pub mod serve;
 mod share;
+pub mod streams;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -38,11 +39,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_media_auth::Verifier;
-use crewcraft_media_pace::{Flow, Pace, Report, is_again, is_picture};
+use crewcraft_media_pace::{Flow, MARK, Pace, Report, is_again, is_picture};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{KeyframeRequestKind, MediaAdded, MediaData, MediaKind, Mid};
-use str0m::net::{Protocol, Receive};
+use str0m::net::{Protocol, Receive, TcpType, Transmit};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 use share::{Needs, share};
@@ -75,7 +76,7 @@ const REPORTS: Duration = Duration::from_secs(1);
 /// small writing alone takes a while on a slow connection.
 const BEHIND: Duration = Duration::from_secs(3);
 /// Frames of at most so many bytes go to somebody without room for the picture too. No picture is so small: it is the word
-/// that there is one, or that it is over.
+/// that it is over.
 const WORD: usize = 64;
 /// When so little waits, they get the pictures again.
 const CAUGHT_UP: Duration = Duration::from_millis(300);
@@ -95,10 +96,12 @@ pub struct Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParticipantId(u64);
 
-/// A datagram for the caller to send from the server's socket.
+/// A datagram for the caller to send from the server's socket, or through a connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datagram {
     pub to: SocketAddr,
+    /// Whether it goes through the TCP connection from there.
+    pub stream: bool,
     pub bytes: Vec<u8>,
 }
 
@@ -270,7 +273,7 @@ impl Participant {
                     return (self.pace.take(now, out).map_or(at, |next| next.min(at)), changed);
                 }
                 Ok(Output::Transmit(sent)) => {
-                    let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
+                    let datagram = Datagram::of(&sent);
                     if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
                     } else if is_again(&datagram.bytes, again) {
@@ -325,19 +328,78 @@ pub struct MediaServer {
     /// Goodbyes (DTLS close_notify) of removed participants, sent on the next `poll`.
     outbox: Vec<Datagram>,
     max_call_size: usize,
+    /// Where people without UDP connect to.
+    stream_address: Option<SocketAddr>,
+    /// The calls in which not everybody may send everything (task T565).
+    limits: BTreeMap<u64, Limits>,
+    /// The calls that are split into small groups, and who is in which (task T652).
+    groups: BTreeMap<u64, BTreeMap<String, u8>>,
+}
+
+/// The small group somebody is in, 0 for none.
+fn group_of(groups: &BTreeMap<u64, BTreeMap<String, u8>>, participant: &Participant) -> u8 {
+    groups.get(&participant.call).and_then(|places| places.get(&participant.person)).copied().unwrap_or(0)
+}
+
+/// What only `people` may send in a call; where nothing is set, everybody may send everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub microphone: bool,
+    pub camera: bool,
+    pub screen: bool,
+    pub people: BTreeSet<String>,
+}
+
+impl Limits {
+    /// Whether what `person` sends as `role` is passed on.
+    fn pass(&self, person: &str, role: Role) -> bool {
+        let limited = match role {
+            Role::Microphone => self.microphone,
+            Role::Camera => self.camera,
+            Role::Screen => self.screen,
+        };
+        !limited || self.people.contains(person)
+    }
+}
+
+impl Datagram {
+    fn of(sent: &Transmit) -> Self {
+        Self { to: sent.destination, stream: sent.proto == Protocol::Tcp, bytes: sent.contents.to_vec() }
+    }
 }
 
 impl MediaServer {
     pub fn new(config: Config) -> Self {
         let verifier = Verifier::new(config.trusted_key, &config.server_name);
         let crypto = Arc::new(crewcraft_media_crypto::provider());
-        Self { config, verifier, crypto, participants: BTreeMap::new(), next_id: 1, outbox: Vec::new(), max_call_size: MAX_CALL_SIZE }
+        Self {
+            config,
+            verifier,
+            crypto,
+            participants: BTreeMap::new(),
+            next_id: 1,
+            outbox: Vec::new(),
+            max_call_size: MAX_CALL_SIZE,
+            stream_address: None,
+            limits: BTreeMap::new(),
+            groups: BTreeMap::new(),
+        }
     }
 
     /// Allow at most `size` participants per call, between 1 and `MAX_CALL_SIZE` (the default). Calls already larger
     /// keep who they have; only new joins are refused.
     pub fn set_max_call_size(&mut self, size: usize) {
         self.max_call_size = size.clamp(1, MAX_CALL_SIZE);
+    }
+
+    /// Name this address to everybody who joins from now on, for a TCP connection where UDP does not get through.
+    pub fn set_stream_address(&mut self, address: Option<SocketAddr>) {
+        self.stream_address = address;
+    }
+
+    /// The address for TCP connections.
+    pub fn stream_address(&self) -> Option<SocketAddr> {
+        self.stream_address
     }
 
     /// The address the server gives participants as its ICE candidate.
@@ -372,6 +434,10 @@ impl MediaServer {
         let mut rtc = rtc.clear_codecs().enable_opus(true, false).enable_vp8(true).build(now);
         let candidate = Candidate::host(self.config.address, "udp").map_err(|_| JoinError::Offer)?;
         rtc.add_local_candidate(candidate);
+        if let Some(address) = self.stream_address {
+            let candidate = Candidate::builder().tcp().host(address).tcptype(TcpType::Passive).build().map_err(|_| JoinError::Offer)?;
+            rtc.add_local_candidate(candidate);
+        }
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| JoinError::Offer)?;
 
         if let Some(old) = replaced {
@@ -399,10 +465,19 @@ impl MediaServer {
 
     /// A datagram that arrived on the server's socket from `source`. Returns whether a participant took it.
     pub fn receive(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        self.take(now, Protocol::Udp, source, self.config.address, bytes)
+    }
+
+    /// The same for one that came through a TCP connection from `source`.
+    pub fn receive_stream(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        self.stream_address.is_some_and(|address| self.take(now, Protocol::Tcp, source, address, bytes))
+    }
+
+    fn take(&mut self, now: Instant, proto: Protocol, source: SocketAddr, destination: SocketAddr, bytes: &[u8]) -> bool {
         let Ok(contents) = bytes.try_into() else {
             return false;
         };
-        let input = Input::Receive(now, Receive { proto: Protocol::Udp, source, destination: self.config.address, contents });
+        let input = Input::Receive(now, Receive { proto, source, destination, contents });
         for participant in self.participants.values_mut() {
             if participant.alive && participant.rtc.accepts(&input) {
                 if participant.rtc.handle_input(input).is_err() {
@@ -468,7 +543,7 @@ impl MediaServer {
         if participant.alive && participant.rtc.close().is_ok() {
             for _ in 0..MAX_OUTPUTS {
                 match participant.rtc.poll_output() {
-                    Ok(Output::Transmit(sent)) => self.outbox.push(Datagram { to: sent.destination, bytes: sent.contents.to_vec() }),
+                    Ok(Output::Transmit(sent)) => self.outbox.push(Datagram::of(&sent)),
                     Ok(Output::Event(_)) => {}
                     Ok(Output::Timeout(_)) | Err(_) => break,
                 }
@@ -485,8 +560,33 @@ impl MediaServer {
         ids.into_iter().filter(|id| self.remove(*id)).count()
     }
 
+    /// Pass on in `call` only what `limits` allow, from now on and until they are replaced or the call ends. What a
+    /// section carries is told by its place in the participant's offer: a changed app that may show a camera can send its
+    /// screen as one.
+    pub fn limit(&mut self, call: u64, limits: Limits) {
+        if limits.microphone || limits.camera || limits.screen {
+            self.limits.insert(call, limits);
+        } else {
+            self.limits.remove(&call);
+        }
+        self.assign();
+    }
+
+    /// Pass on what is sent in `call` only within a small group, from now on and until this is called again or the call ends.
+    /// Who is not named is in a group with everybody else who is not; only there do `limit`s count.
+    pub fn set_groups(&mut self, call: u64, places: BTreeMap<String, u8>) {
+        if places.is_empty() {
+            self.groups.remove(&call);
+        } else {
+            self.groups.insert(call, places);
+        }
+        self.assign();
+    }
+
     /// Drop everyone in `call` (the call ended). Returns how many were dropped.
     pub fn end_call(&mut self, call: u64) -> usize {
+        self.limits.remove(&call);
+        self.groups.remove(&call);
         let ids: Vec<ParticipantId> = self.participants.iter().filter(|(_, p)| p.call == call).map(|(id, _)| *id).collect();
         ids.into_iter().filter(|id| self.remove(*id)).count()
     }
@@ -503,26 +603,31 @@ impl MediaServer {
         self.participants.iter().filter(|(_, p)| p.call == call).map(|(id, _)| *id).collect()
     }
 
-    /// Give every participant's sending sections to the receiving sections of the others in the same call, keeping
+    /// Give every participant's sending sections to the receiving sections of the others in the same group of a call, keeping
     /// what is already given and freeing what belonged to someone gone.
     fn assign(&mut self) {
-        let inputs: Vec<(ParticipantId, u64, Mid, Role)> = self
+        let inputs: Vec<(ParticipantId, (u64, u8), Mid, Role)> = self
             .participants
             .iter()
             .filter(|(_, p)| p.alive)
-            .flat_map(|(id, p)| p.sends().map(move |(mid, role)| (*id, p.call, mid, role)))
+            .flat_map(|(id, p)| {
+                let group = group_of(&self.groups, p);
+                let limits = self.limits.get(&p.call).filter(|_| group == 0);
+                let passed = p.sends().filter(move |(_, role)| limits.is_none_or(|limits| limits.pass(&p.person, *role)));
+                passed.map(move |(mid, role)| (*id, (p.call, group), mid, role))
+            })
             .collect();
         for (id, participant) in &mut self.participants {
-            let call = participant.call;
+            let place = (participant.call, group_of(&self.groups, participant));
             for slot in &mut participant.slots {
                 if let Some((source, mid)) = slot.source
-                    && !inputs.iter().any(|(from, from_call, from_mid, _)| *from == source && *from_mid == mid && *from_call == call)
+                    && !inputs.iter().any(|(from, at, from_mid, _)| *from == source && *from_mid == mid && *at == place)
                 {
                     slot.source = None;
                 }
             }
-            for (from, from_call, mid, role) in &inputs {
-                if from == id || *from_call != call || participant.slots.iter().any(|slot| slot.source == Some((*from, *mid))) {
+            for (from, at, mid, role) in &inputs {
+                if from == id || *at != place || participant.slots.iter().any(|slot| slot.source == Some((*from, *mid))) {
                     continue;
                 }
                 // On a connection that does not carry everything, whether there is room is found first.
@@ -540,9 +645,13 @@ impl MediaServer {
     fn share(&mut self) {
         let news: BTreeSet<u64> = self.participants.values_mut().filter_map(|p| std::mem::take(&mut p.reported).then_some(p.call)).collect();
         for call in news {
-            let only = self.participants.values().filter(|p| p.call == call).count() <= 2;
+            let mut people: BTreeMap<u8, usize> = BTreeMap::new();
+            for participant in self.participants.values().filter(|p| p.call == call) {
+                *people.entry(group_of(&self.groups, participant)).or_default() += 1;
+            }
             let mut takes: BTreeMap<(ParticipantId, Mid), u32> = BTreeMap::new();
             for participant in self.participants.values_mut().filter(|p| p.call == call && p.alive) {
+                let only = people.get(&group_of(&self.groups, participant)).is_none_or(|people| *people <= 2);
                 for (source, bits) in participant.share(only) {
                     takes.entry(source).and_modify(|least| *least = bits.min(*least)).or_insert(bits);
                 }
@@ -590,7 +699,8 @@ impl MediaServer {
     }
 
     /// Send `data`, which `from` sent, to every other participant of its call that has a section for it. The bytes
-    /// are passed on as they came: the server never looks inside them.
+    /// are passed on as they came. Of a picture's the server reads the first one: a mark is for whoever does not get the
+    /// picture.
     fn forward(&mut self, from: ParticipantId, data: &MediaData) {
         let Some(call) = self.participants.get(&from).map(|p| p.call) else {
             return;
@@ -604,7 +714,9 @@ impl MediaServer {
             let Some(slot) = participant.slots.iter_mut().find(|slot| slot.source == Some((from, data.mid))) else {
                 continue;
             };
-            if slot.waits && data.data.len() > WORD {
+            let marks = data.data.first() == Some(&MARK) && slot.kind == MediaKind::Video;
+            let passes = if slot.waits { marks || data.data.len() <= WORD } else { !marks };
+            if !passes {
                 continue;
             }
             if participant.behind && slot.kind == MediaKind::Video {

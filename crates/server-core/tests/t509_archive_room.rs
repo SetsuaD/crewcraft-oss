@@ -222,10 +222,15 @@ fn an_app_that_knows_of_it_reads_which_rooms_are_archived_after_their_names() {
     let refusal = |id, code| answer(id, &Response::Error { code, detail: String::new() });
     let ask = |room: &str, text: &str| Request::DescribeRoom { room: room.to_owned(), what: Archived, text: text.to_owned() };
     let mut ana = Connection::with_features(ANA, FEATURE_ROOM_DETAILS | FEATURE_MORE);
-    // Who can write (T521) comes in a frame of its own, which is not what this is about.
-    asked(&mut ana, &mut server, 1, &Request::MoreFeatures { features: more::ALL & !more::POSTING });
+    // Who can write (T521) and how long messages are kept (T639) come in frames of their own, which are not what this is about.
+    asked(&mut ana, &mut server, 1, &Request::MoreFeatures { features: more::ALL & !more::POSTING & !more::TEAMS & !more::KEEPING });
     let mut old = Connection::with_features(ANA, FEATURE_ROOM_DETAILS | FEATURE_MORE);
-    asked(&mut old, &mut server, 1, &Request::MoreFeatures { features: more::ALL & !more::ARCHIVING & !more::POSTING });
+    asked(
+        &mut old,
+        &mut server,
+        1,
+        &Request::MoreFeatures { features: more::ALL & !more::ARCHIVING & !more::POSTING & !more::TEAMS & !more::KEEPING },
+    );
 
     assert_eq!(asked(&mut old, &mut server, 2, &ask(&room, ARCHIVED)), refusal(2, E_NOT_ALLOWED));
     let head = server.server().room(&room).unwrap().head();
@@ -235,7 +240,7 @@ fn an_app_that_knows_of_it_reads_which_rooms_are_archived_after_their_names() {
     listed.sort_unstable();
     let mut expected = answer(3, &Response::Ok { cursor: 2 });
     expected.extend(encode(&encode_rooms(3, &listed).unwrap()).unwrap());
-    expected.extend(encode(&encode_details(3, &of(server.server(), &listed)).unwrap()).unwrap());
+    expected.extend(encode(&encode_details(3, &of(server.server(), &listed, true)).unwrap()).unwrap());
     assert_eq!(asked(&mut old, &mut server, 3, &Request::ListRooms), expected, "an app from before is told nothing it does not know");
     expected.extend(encode(&encode_archived(3, std::slice::from_ref(&room)).unwrap()).unwrap());
     assert_eq!(asked(&mut ana, &mut server, 3, &Request::ListRooms), expected);

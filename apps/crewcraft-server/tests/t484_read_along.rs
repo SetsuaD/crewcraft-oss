@@ -317,3 +317,52 @@ fn what_arrives_in_front_of_the_person_is_read() {
     drop((session, elsewhere));
     running.stop();
 }
+
+/// A room whose conversation has a window of its own (T634) is shown and read as the open one is.
+#[test]
+fn a_room_beside_the_open_one_is_shown_and_read_too() {
+    let (fixture, running) = Fixture::new(OFFERED | FEATURE_READ_STATE);
+    let mut session = fixture.sign_in(&running, 0);
+    for name in ["Plans", "Other"] {
+        session.create_room(name, &[BOB.to_owned()]).unwrap();
+    }
+    let first = session.post(ROOM, "Before").unwrap();
+    let (bob, bob_sees) = fixture.app(&running, 1, Duration::from_secs(1));
+    next(&bob_sees, "being signed in", |event| matches!(event, Event::SignedIn { .. }).then_some(()));
+    assert!(bob.send(Command::Sync { room: ROOM.into() }));
+    look(&bob, Some(first));
+    assert!(bob.send(Command::Read { room: ROOM.into() }));
+    while unread(&bob_sees) > 0 {}
+    let holds = |cursor: u64| {
+        move |event| match event {
+            Event::Room { room, shown } if room == ROOM => {
+                shown.iter().any(|entry| matches!(entry, crewcraft_client_core::room_view::Shown::Line(line) if line.cursor == cursor)).then_some(())
+            }
+            _ => None,
+        }
+    };
+
+    assert!(bob.send(Command::Beside { rooms: vec![ROOM.into()] }));
+    session.post("other", "In the open one").unwrap();
+    assert!(bob.send(Command::Sync { room: "other".into() }));
+    next(&bob_sees, "the open room", |event| matches!(event, Event::Room { room, shown } if room == "other" && !shown.is_empty()).then_some(()));
+    let second = session.post(ROOM, "In the window beside").unwrap();
+    next(&bob_sees, "the message in the window", holds(second));
+    look(&bob, Some(second));
+    while unread(&bob_sees) > 0 {}
+    let mut elsewhere = fixture.sign_in(&running, 1);
+    elsewhere.sync(ROOM).unwrap();
+    assert_eq!(elsewhere.read_state(ROOM).unwrap().unread, 0);
+
+    // Without its window it only counts.
+    assert!(bob.send(Command::Beside { rooms: Vec::new() }));
+    let third = session.post(ROOM, "Nobody sees this").unwrap();
+    let shown = next(&bob_sees, "its count", |event| match event {
+        Event::Unread { room, count: 1 } if room == ROOM => Some(false),
+        event => holds(third)(event).map(|()| true),
+    });
+    assert!(!shown);
+    drop(bob);
+    drop((session, elsewhere));
+    running.stop();
+}

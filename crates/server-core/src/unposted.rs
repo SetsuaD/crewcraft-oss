@@ -1,4 +1,4 @@
-//! Uploaded files that no message carries (task T530).
+//! Uploaded files that no message carries (task T530), nor a library (T541).
 //!
 //! Owns: which files those are, and removing one that stays so for `KEPT_MS`. A file is uploaded before its message is
 //! posted, so one is left whenever somebody gives up a message, or their connection goes in between. It counts against
@@ -27,8 +27,8 @@ pub(crate) struct Unposted {
 
 impl DurableServer {
     /// Whether `file` is recorded, and no message carries it: not one that was posted, deleted or imported, nor one that
-    /// waits to be sent (task T487).
-    fn is_unposted(&self, file: &[u8; 16]) -> bool {
+    /// waits to be sent (task T487), nor one in a library (task T541).
+    pub(crate) fn is_unposted(&self, file: &[u8; 16]) -> bool {
         self.files.get(file).is_some_and(|record| record.uploader != ARCHIVE_OWNER)
             && !self.attached.contains_key(file)
             && !self.detached.contains(file)
@@ -51,22 +51,27 @@ impl DurableServer {
             if now_ms.saturating_sub(since) < KEPT_MS {
                 continue;
             }
-            self.record(&Op::DropFile { file })?;
-            self.unposted.since.remove(&file);
-            if let Some(gone) = self.files.remove(&file)
-                && !self.files.values().any(|other| other.sha256 == gone.sha256)
-                && let Some(store) = self.file_store()
-            {
-                store.remove(&gone.sha256);
-            }
+            self.drop_file(file)?;
             dropped += 1;
         }
         Ok(dropped)
     }
 
-    /// The SHA-256 of the bytes messages need: `referenced_hashes` without those only unposted files have. A backup made
-    /// while the server removes such a file is whole without its bytes.
+    /// `file`, which no message has, is gone, with its bytes unless another file has the same.
+    pub(crate) fn drop_file(&mut self, file: [u8; 16]) -> Result<(), DurableError> {
+        self.record(&Op::DropFile { file })?;
+        self.unposted.since.remove(&file);
+        self.detached.remove(&file);
+        if let Some(gone) = self.files.remove(&file) {
+            self.remove_bytes(&[gone.sha256]);
+        }
+        Ok(())
+    }
+
+    /// The SHA-256 of the bytes messages, pictures and stickers need: `referenced_hashes` without those only unposted files have. A
+    /// backup made while the server removes such a file is whole without its bytes.
     pub fn needed_hashes(&self) -> HashSet<[u8; 32]> {
-        self.files.iter().filter(|(file, _)| !self.is_unposted(file)).map(|(_, record)| record.sha256).collect()
+        let needed = self.files.iter().filter(|(file, _)| !self.is_unposted(file)).map(|(_, record)| &record.sha256);
+        needed.chain(self.server().pictures.hashes()).chain(self.server().stickers.hashes()).copied().collect()
     }
 }

@@ -21,18 +21,19 @@ use std::time::{Duration, Instant};
 
 use crewcraft_audio::{EncoderSettings, FRAME_SAMPLES, SAMPLE_RATE, VoiceEncoder};
 use crewcraft_media_pace::{Flow, Pace, Report, is_again, is_picture};
-use crewcraft_sframe::{CipherSuite, Key, Sender};
+use crewcraft_sframe::{Key, Sender};
 use str0m::bwe::BweKind;
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::format::Codec;
 use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid};
-use str0m::net::{Protocol, Receive};
+use str0m::net::{Protocol, Receive, TcpType, Transmit};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use zeroize::Zeroizing;
 
 pub use clean::Cleaner;
+pub use crewcraft_call_crypto::{Picture, SUITE};
 use incoming::Incoming;
-pub use video::{Picture, Seen};
+pub use video::Seen;
 use video::{Pictures, Watched};
 
 /// Other people one session can receive at the same time.
@@ -47,18 +48,24 @@ const REPORTS: Duration = Duration::from_secs(1);
 const BEHIND: Duration = Duration::from_millis(400);
 /// The least a camera gets beside a screen share, in bits a second.
 const CAMERA_LEAST: u32 = 60_000;
-/// SFrame's cipher suite for call media, the same in every client.
-pub const SUITE: CipherSuite = CipherSuite::Aes128GcmSha256;
 /// How long [`CallMedia::poll`] lets the caller wait at most.
 const IDLE: Duration = Duration::from_millis(100);
 /// Outputs taken from the session in one poll; the rest wait for the next.
 const MAX_OUTPUTS: usize = 4096;
 
-/// A datagram for the caller to send from its socket.
+/// A datagram for the caller to send from its socket, or through its TCP connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datagram {
     pub to: SocketAddr,
+    /// Whether it goes through the connection of [`CallMedia::stream_opened`].
+    pub stream: bool,
     pub bytes: Vec<u8>,
+}
+
+impl Datagram {
+    fn of(sent: &Transmit) -> Self {
+        Self { to: sent.destination, stream: sent.proto == Protocol::Tcp, bytes: sent.contents.to_vec() }
+    }
 }
 
 /// Where the session with the media server stands.
@@ -102,9 +109,26 @@ impl From<crewcraft_audio::Error> for Error {
     }
 }
 
+/// What the connection carried of the voices since the last [`CallMedia::take_carried`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Carried {
+    /// Frames of the others that were played.
+    pub played: u64,
+    /// Frames of theirs that were not here in time and could not be made up from the next one.
+    pub missing: u64,
+    /// What part of this person's own voice did not arrive at the media server, as it says.
+    pub sent_lost: Option<f32>,
+    /// The longest a packet took to the media server and back.
+    pub round_trip: Option<Duration>,
+}
+
 /// One session with the media server.
 struct Link {
     address: SocketAddr,
+    /// This end of the TCP connection, when there is one.
+    stream: Option<SocketAddr>,
+    /// Where the server takes a TCP connection.
+    server_stream: Option<SocketAddr>,
     rtc: Rtc,
     /// The section this person's voice goes out on.
     voice: Mid,
@@ -150,6 +174,9 @@ pub struct CallMedia {
     watched: Watched,
     /// When the first picture was shown: their media time counts from there.
     first_picture: Option<Instant>,
+    /// What the media server said of this person's voice since it was last taken: how often, how much was lost each time
+    /// together, and the longest round trip.
+    voice_reports: (u16, f32, Option<Duration>),
 }
 
 impl CallMedia {
@@ -165,6 +192,7 @@ impl CallMedia {
             pictures: Pictures::default(),
             watched: Watched::default(),
             first_picture: None,
+            voice_reports: (0, 0.0, None),
         })
     }
 
@@ -196,6 +224,8 @@ impl CallMedia {
         self.pictures.want(None);
         self.link = Some(Link {
             address,
+            stream: None,
+            server_stream: None,
             rtc,
             voice,
             camera,
@@ -212,9 +242,25 @@ impl CallMedia {
     /// The media server's answer to the last offer.
     pub fn accept(&mut self, answer: &str) -> Result<(), Error> {
         let link = self.link.as_mut().ok_or(Error::Answer)?;
+        link.server_stream = answer.lines().find_map(stream_address);
         let answer = SdpAnswer::from_sdp_string(answer).map_err(|_| Error::Answer)?;
         let pending = link.pending.take().ok_or(Error::Answer)?;
         link.rtc.sdp_api().accept_answer(pending, answer).map_err(|_| Error::Answer)
+    }
+
+    /// Where the media server takes a TCP connection (ICE over TCP, RFC 6544), if its answer says so: for a network that
+    /// lets no UDP through (task T363d).
+    pub fn server_stream(&self) -> Option<SocketAddr> {
+        self.link.as_ref()?.server_stream
+    }
+
+    /// There is a TCP connection to [`Self::server_stream`] now, from this device's `address`: the session tries it too.
+    pub fn stream_opened(&mut self, address: SocketAddr) -> Result<(), Error> {
+        let link = self.link.as_mut().ok_or(Error::Address)?;
+        let candidate = Candidate::builder().tcp().host(address).tcptype(TcpType::Active).build().map_err(|_| Error::Address)?;
+        link.rtc.add_local_candidate(candidate);
+        link.stream = Some(address);
+        Ok(())
     }
 
     pub fn state(&self) -> State {
@@ -253,9 +299,20 @@ impl CallMedia {
 
     /// A datagram that arrived from `source`. Returns whether it was the session's.
     pub fn receive(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        let address = self.link.as_ref().map(|link| link.address);
+        self.take(now, Protocol::Udp, source, address, bytes)
+    }
+
+    /// The same for one that came through the TCP connection to `source`.
+    pub fn receive_stream(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        let address = self.link.as_ref().and_then(|link| link.stream);
+        self.take(now, Protocol::Tcp, source, address, bytes)
+    }
+
+    fn take(&mut self, now: Instant, proto: Protocol, source: SocketAddr, destination: Option<SocketAddr>, bytes: &[u8]) -> bool {
         let Some(link) = self.link.as_mut().filter(|link| link.alive) else { return false };
-        let Ok(contents) = bytes.try_into() else { return false };
-        let input = Input::Receive(now, Receive { proto: Protocol::Udp, source, destination: link.address, contents });
+        let (Some(destination), Ok(contents)) = (destination, bytes.try_into()) else { return false };
+        let input = Input::Receive(now, Receive { proto, source, destination, contents });
         if !link.rtc.accepts(&input) {
             return false;
         }
@@ -291,7 +348,7 @@ impl CallMedia {
                     break;
                 }
                 Ok(Output::Transmit(sent)) => {
-                    let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
+                    let datagram = Datagram::of(&sent);
                     if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
                     } else if is_again(&datagram.bytes, again) {
@@ -308,7 +365,13 @@ impl CallMedia {
                 Ok(Output::Event(Event::KeyframeRequest(request))) => {
                     self.pictures.want(Picture::ALL.into_iter().find(|picture| link.section(*picture) == request.mid));
                 }
-                Ok(Output::Event(Event::MediaEgressStats(stats))) if stats.mid != link.voice => {
+                Ok(Output::Event(Event::MediaEgressStats(stats))) if stats.mid == link.voice => {
+                    if let Some(lost) = stats.loss {
+                        let (reports, all, longest) = &mut self.voice_reports;
+                        (*reports, *all, *longest) = (reports.saturating_add(1), *all + lost, (*longest).max(stats.rtt));
+                    }
+                }
+                Ok(Output::Event(Event::MediaEgressStats(stats))) => {
                     let report: &mut Report = report.get_or_insert_default();
                     report.sent += stats.bytes;
                     // Without a loss there is no news of this one: how long its last answer took is old.
@@ -349,6 +412,13 @@ impl CallMedia {
         let time = MediaTime::new(ticks.wrapping_mul(FRAME_SAMPLES as u64), Frequency::FORTY_EIGHT_KHZ);
         link.write(link.voice, Codec::Opus, now, time, frame);
         Ok(())
+    }
+
+    /// What the connection carried of the voices since this was last asked.
+    pub fn take_carried(&mut self) -> Carried {
+        let (reports, all, round_trip) = std::mem::take(&mut self.voice_reports);
+        let (played, missing) = self.incoming.take_counts();
+        Carried { played, missing, sent_lost: (reports > 0).then(|| all / f32::from(reports)), round_trip }
     }
 
     /// Whether the next frame of this picture has to be a keyframe: nobody can use another.
@@ -429,12 +499,18 @@ impl CallMedia {
         }
         for _ in 0..MAX_OUTPUTS {
             match link.rtc.poll_output() {
-                Ok(Output::Transmit(sent)) => out.push(Datagram { to: sent.destination, bytes: sent.contents.to_vec() }),
+                Ok(Output::Transmit(sent)) => out.push(Datagram::of(&sent)),
                 Ok(Output::Event(_)) => {}
                 Ok(Output::Timeout(_)) | Err(_) => return,
             }
         }
     }
+}
+
+/// The address of a TCP candidate that waits for connections, if `line` of an SDP is one.
+fn stream_address(line: &str) -> Option<SocketAddr> {
+    let candidate = Candidate::from_sdp_string(line.strip_prefix("a=")?).ok()?;
+    (candidate.proto() == Protocol::Tcp && candidate.tcptype() == Some(TcpType::Passive)).then(|| candidate.addr())
 }
 
 const _: () = assert!(SAMPLE_RATE == 48_000);

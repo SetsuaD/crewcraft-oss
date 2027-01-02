@@ -1,0 +1,52 @@
+{
+  "id": "T559-working-hours",
+  "title": "Working hours",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t559_work_hours_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/absence.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/quiet.rs",
+    "crates/desktop-ui/src/status.rs",
+    "crates/desktop-ui/src/work_hours.rs",
+    "crates/desktop-ui/tests/t559_work_hours_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/presence.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/work_hours.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/status.rs",
+    "crates/server-core/src/work_hours.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t559_work_hours.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t559_work_hours",
+  "depends_on": [
+    "T481-presence",
+    "T513-out-of-office"
+  ],
+  "spec": "A person gives the days on which they work and from when until when, in their own time (REQUIREMENTS 2.3). The server keeps them in its journal with how far the person's clock is from UTC, since it has no time zones, and tells them to whoever shares a room with the person and to nobody else. Hours that nobody can have are refused, and so is a client that did not say it knows them (more::WORK_HOURS, request 118, frame 188). An app that starts where the clock is another than when the hours were given gives them again with the new one, so they are right after travel and when summer time begins. Whoever opens a direct message with a person outside their hours, or mentions them, is told above the message box until when, unless the person is out of office, which says more; Members says everybody's hours, with the time there when it is another. Nothing is held back. The person gives them in a dialog opened from their status or by a command, by keyboard and on a phone, or with 'working-hours <days> <from> <until>' on the command line, and takes them back the same way.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "crates/server-core/src/status.rs"
+  ]
+}

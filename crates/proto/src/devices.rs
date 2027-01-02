@@ -11,6 +11,10 @@
 //! - request `EndDevice` (`request::END_DEVICE`, tag 76): `u8 what | u64 number`. 1 signs that device out, 2 signs out
 //!   every device but the asking one (the number is 0), 3 removes that device for good. Answered `Ok { cursor }` with how
 //!   many devices that changed, 0 when they were signed out already. The asking device cannot end itself: it signs out.
+//! - request `DeviceCode` (`request::DEVICE_CODE`, tag 130; task T630, announced by `more::DEVICE_CODES`): `u8 n (0 or 6) |
+//!   n digits` of the person's authenticator. Answered `Ok { cursor: 0 }` and then the frame an administrator's invitation
+//!   has (`administration`, tag 197, kind 4). An error 35 says that the server needs a code and none came, 36 that it did not
+//!   accept the one that came. A person who signs in only through their organization has no such code and sends none.
 
 use crate::message::CodecError;
 use crate::request::{read_array, read_string, read_u32, read_u64, write_str};
@@ -21,6 +25,9 @@ pub const DEVICES_TAG: u8 = 157;
 pub const MAX_LISTED_DEVICES: usize = 64;
 /// The longest name of a device, in bytes.
 pub const MAX_DEVICE_NAME: usize = 256;
+
+/// How many digits an authenticator shows.
+pub const CODE_DIGITS: usize = 6;
 
 const THIS: u8 = 1;
 const SIGNED_IN: u8 = 2;
@@ -39,6 +46,44 @@ pub struct OwnDevice {
     pub added_ms: u64,
     /// The last use of it the server knows of. A server forgets later ones when it restarts, so it may be used since.
     pub seen_ms: u64,
+}
+
+/// The digits a person's authenticator shows. They count once and for a minute, and are still never part of a log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AuthenticatorCode([u8; CODE_DIGITS]);
+
+impl AuthenticatorCode {
+    /// Exactly `CODE_DIGITS` digits, or `None`.
+    pub fn new(digits: &str) -> Option<Self> {
+        Self::from_bytes(digits.as_bytes().try_into().ok()?)
+    }
+
+    fn from_bytes(digits: [u8; CODE_DIGITS]) -> Option<Self> {
+        digits.iter().all(u8::is_ascii_digit).then_some(Self(digits))
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for AuthenticatorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthenticatorCode(..)")
+    }
+}
+
+pub(crate) fn write_code(out: &mut Vec<u8>, code: Option<&AuthenticatorCode>) {
+    out.push(if code.is_some() { CODE_DIGITS as u8 } else { 0 });
+    out.extend(code.iter().flat_map(|code| code.0));
+}
+
+pub(crate) fn read_code(bytes: &[u8], pos: &mut usize) -> Result<Option<AuthenticatorCode>, CodecError> {
+    match read_array::<1>(bytes, pos)? {
+        [0] => Ok(None),
+        [6] => AuthenticatorCode::from_bytes(read_array(bytes, pos)?).map(Some).ok_or(CodecError::FieldLength),
+        _ => Err(CodecError::FieldLength),
+    }
 }
 
 /// What to do with the person's devices.

@@ -130,7 +130,7 @@ fn a_working_server_is_healthy_and_checking_it_changes_nothing() {
         for name in ["accounts", "rooms", "disk", "listener"] {
             assert_eq!(checks[name]["state"], "ok", "{name}: {checks}");
         }
-        for name in ["identity_provider", "authorizer", "media_server", "feedback"] {
+        for name in ["identity_provider", "authorizer", "media_server", "feedback", "guest_entrance"] {
             assert_eq!(checks[name]["state"], "not configured", "{name}: {checks}");
         }
     }

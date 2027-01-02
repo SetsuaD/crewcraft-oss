@@ -1,0 +1,50 @@
+{
+  "id": "T558-meeting-notes",
+  "title": "The notes of a meeting",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t558_meeting_notes_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/meeting_notes.rs",
+    "crates/desktop-ui/tests/t558_meeting_notes_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/meeting_notes.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/meeting_notes.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/server-core/src/op.rs",
+    "crates/ui-model/src/lib.rs",
+    "crates/ui-model/src/notes.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t558_meeting_notes.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t558_meeting_notes",
+  "depends_on": [
+    "T370a-meetings-server",
+    "T370b-calendar-app",
+    "T531-meeting-commands",
+    "T557-attendance"
+  ],
+  "spec": "A meeting has one text of notes that everybody in its room writes together before, during and after it (REQUIREMENTS 2.5). A guest of the room reads it, and so does everybody when the room is archived; somebody who is not in the room is told that there is no such meeting, and a cancelled meeting's notes are not changed. The first save puts a line in the room. Whoever saves names the version their text took the place of, and a save in the place of an older one is refused: the client reads the newer text, puts the two together by lines and saves again, with both versions of a line that both changed, and says so. The notes are the same after a restart. The calendar has a page for them, by keyboard and on a phone: a change by somebody else shows within seconds and never under the person's hands, leaving the page saves it, and words that could not be saved stay. 'meeting notes <number.version>' shows them on the command line, adds a line or takes them from a file. The requests go only to a server that says it can (more::MEETING_NOTES).",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/MEETINGS.md"
+  ]
+}

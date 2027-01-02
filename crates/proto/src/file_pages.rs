@@ -94,14 +94,18 @@ pub(crate) fn write_ask(out: &mut Vec<u8>, ask: &Ask) -> Result<(), CodecError> 
     ask.after.as_ref().map_or(Ok(()), |place| write_place(out, place))
 }
 
+pub(crate) fn read_kind(bytes: &[u8], pos: &mut usize) -> Result<Kind, CodecError> {
+    match read_array(bytes, pos)? {
+        [0] => Ok(Kind::All),
+        [1] => Ok(Kind::Images),
+        [2] => Ok(Kind::Documents),
+        [other] => Err(CodecError::BadKind(other)),
+    }
+}
+
 pub(crate) fn read_ask(bytes: &[u8], pos: &mut usize) -> Result<Ask, CodecError> {
     let text = read_string(bytes, pos, 0, MAX_QUERY)?;
-    let kind = match read_array(bytes, pos)? {
-        [0] => Kind::All,
-        [1] => Kind::Images,
-        [2] => Kind::Documents,
-        [other] => return Err(CodecError::BadKind(other)),
-    };
+    let kind = read_kind(bytes, pos)?;
     let room = Some(read_string(bytes, pos, 0, MAX_NAME)?).filter(|room| !room.is_empty());
     let after = if read_bool(bytes, pos)? { Some(read_place(bytes, pos)?) } else { None };
     Ok(Ask { text, kind, room, after })

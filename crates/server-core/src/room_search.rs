@@ -56,6 +56,13 @@ impl RoomSearch {
         }
     }
 
+    /// The message at `cursor` is taken out of the server (task T577).
+    pub(crate) fn take_out(&mut self, slug: &str, cursor: u64) {
+        if let Some(index) = self.indices.get_mut(slug) {
+            index.remove(cursor);
+        }
+    }
+
     /// Every message that matches `query` (as `Index::search`) in the rooms that `looked_in` names, in no order (task T492).
     pub(crate) fn every(&self, query: &str, looked_in: impl Fn(&str) -> bool) -> Vec<Hit> {
         let rooms = self.indices.iter().filter(|(slug, _)| looked_in(slug));

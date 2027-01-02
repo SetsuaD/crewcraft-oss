@@ -3,7 +3,7 @@
 //! Follow frame: tag 144 | u32 request id | u64 head | u64 seen | u16 unread | u8 more | u8 count | rows.
 //! Each row is u64 id | str room | str actor | u64 at_ms | u64 target | u64 parent (zero for none) |
 //! u8 kind (1 mention, 2 reply, 3 both, 4 reaction, 5 missed call, 6 quote, 7 quote and mention) |
-//! [u8 reaction for kind 4] | str snippet. Kinds 6 and 7 go only to a client that agreed to `FEATURE_QUOTES`.
+//! [reaction for kind 4, see `reaction`] | str snippet. Kinds 6 and 7 go only to a client that agreed to `FEATURE_QUOTES`.
 //! Strings carry a u16 byte length. A message target is a room cursor; a missed-call target is a call id.
 
 use crate::message::{CodecError, MAX_NAME};
@@ -49,7 +49,7 @@ pub enum ActivityKind {
         replied: bool,
     },
     Reaction {
-        reaction: u8,
+        reaction: crate::reaction::Reaction,
     },
     MissedCall,
     /// The person's message was quoted (task T342c); `target` is the quote reply.
@@ -98,7 +98,10 @@ pub fn encode_snapshot(id: u32, snapshot: &ActivitySnapshot) -> Result<Vec<u8>, 
         bytes.extend_from_slice(&item.parent.unwrap_or(0).to_be_bytes());
         match item.kind {
             ActivityKind::Message { mentioned, replied } => bytes.push(u8::from(mentioned) | (u8::from(replied) << 1)),
-            ActivityKind::Reaction { reaction } => bytes.extend_from_slice(&[4, reaction]),
+            ActivityKind::Reaction { reaction } => {
+                bytes.push(4);
+                reaction.write(&mut bytes)?;
+            }
             ActivityKind::MissedCall => bytes.push(5),
             ActivityKind::Quote { mentioned } => bytes.push(6 | u8::from(mentioned)),
         }
@@ -134,10 +137,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<(u32, ActivitySnapshot), CodecErr
         let parent = (parent != 0).then_some(parent);
         let kind = match read_array(bytes, &mut pos)? {
             [value @ 1..=3] => ActivityKind::Message { mentioned: value & 1 != 0, replied: value & 2 != 0 },
-            [4] => {
-                let [reaction] = read_array(bytes, &mut pos)?;
-                ActivityKind::Reaction { reaction }
-            }
+            [4] => ActivityKind::Reaction { reaction: crate::reaction::Reaction::read(bytes, &mut pos)? },
             [5] => ActivityKind::MissedCall,
             [value @ 6..=7] => ActivityKind::Quote { mentioned: value & 1 != 0 },
             [other] => return Err(CodecError::BadKind(other)),
@@ -173,7 +173,7 @@ fn check_snapshot(snapshot: &ActivitySnapshot) -> Result<(), CodecError> {
             ActivityKind::Message { mentioned, replied } => {
                 (mentioned || replied) && (!replied || item.parent.is_some()) && item.parent.is_none_or(|p| p != 0 && p < item.target)
             }
-            ActivityKind::Reaction { reaction } => crate::push::reaction_name(reaction).is_some() && item.parent.is_none(),
+            ActivityKind::Reaction { reaction } => reaction.is_valid() && item.parent.is_none(),
             ActivityKind::MissedCall => item.parent.is_none() && item.snippet.is_empty(),
             ActivityKind::Quote { .. } => item.parent.is_none(),
         };

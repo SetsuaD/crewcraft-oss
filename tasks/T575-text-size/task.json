@@ -1,0 +1,44 @@
+{
+  "id": "T575-text-size",
+  "title": "Text size in the app",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/colors_file.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/tests/t421_ios_window.rs",
+    "apps/crewcraft/tests/t470_colors_file.rs",
+    "crates/desktop-ui/src/absence.rs",
+    "crates/desktop-ui/src/appearance.rs",
+    "crates/desktop-ui/src/colors.rs",
+    "crates/desktop-ui/src/feedback.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/later.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/polls.rs",
+    "crates/desktop-ui/src/quiet.rs",
+    "crates/desktop-ui/src/reports.rs",
+    "crates/desktop-ui/src/share.rs",
+    "crates/desktop-ui/src/sound.rs",
+    "crates/desktop-ui/src/status.rs",
+    "crates/desktop-ui/src/work_hours.rs",
+    "crates/desktop-ui/tests/t470_colors.rs",
+    "crates/desktop-ui/tests/window_fits.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t575_text_size.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t575_text_size",
+  "depends_on": [
+    "T470-colors",
+    "T574-room-administration"
+  ],
+  "spec": "A person makes text and buttons larger or smaller on their device: 80, 90, 100, 110, 125, 150, 175 or 200 %. Ctrl+Plus (also Ctrl+Equals and with Shift), Ctrl+Minus and Ctrl+0 do it anywhere, also before signing in, with a dialog open and in the call window; not with Alt, because AltGr writes other characters with these keys. The same is in the list of commands and, as three buttons under a line that says the size, in the dialog for the colors, which is called Display now. It shows at once, is announced, and is kept with the colors in my-colors.toml, from which the next start takes it; a size outside 80 to 200 in that file is refused in words. An organization's appearance.toml has no size. At 200 % the app stays usable: a window lower than 430 points, such as a computer's at that size or a phone held sideways, gets the phone's layout and goes on with the open conversation; dialogs that do not fit scroll as a whole and follow the focus; on a narrow phone the room's name has a row of its own; the buttons above the message box wrap, and in a low window are one row that scrolls sideways. The insets of a phone keep their size on the screen. Following the text size of the phone or computer is not part of this.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/colors.rs",
+    "crates/desktop-ui/src/appearance.rs",
+    "apps/crewcraft/src/colors_file.rs",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

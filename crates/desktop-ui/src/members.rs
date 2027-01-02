@@ -6,6 +6,9 @@
 //! `Command::ShowMembers` and `Command::ChangeMember` to the worker, and shows a change only once the server's list
 //! has it.
 //!
+//! In a room where only admins may post, a member's row offers to let them post too (T540). That is a change of what the
+//! person may do there, not of who is in the room, so a channel with the people of its team offers it as well.
+//!
 //! What a row offers follows the server's rules (`crewcraft_server_core::members`), so that a button is not there
 //! only to be refused; the server still decides. Finding people to add (`PeopleSearch`) is shared with the New room
 //! and Direct message forms.
@@ -18,10 +21,13 @@
 use std::sync::Arc;
 
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
+use crewcraft_proto::teams::ChannelKind;
 use crewcraft_ui_model::Command;
-use egui::{Button, Id, Key, Response, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, Id, Key, Response, RichText, ScrollArea, Ui};
 
 use crate::new_room::{PeopleSearch, part};
+use crate::pictures::IN_LIST;
+use crate::teams::general;
 use crate::{Action, MAX_SEARCH_BYTES, Window, live_label};
 
 /// The Members pane.
@@ -33,6 +39,8 @@ pub(crate) struct MembersPane {
     room: Option<String>,
     /// Who is in it, as the server last said.
     list: Option<Arc<Members>>,
+    /// Who can post though only admins may (T540); none when the server does not say.
+    posters: Option<Vec<String>>,
     /// Why that could not be read.
     failed: Option<String>,
     /// Finding people to add.
@@ -84,6 +92,11 @@ enum Answer {
 }
 
 impl MembersPane {
+    /// The keyboard goes to the pane (T594).
+    pub(crate) fn focus(&mut self) {
+        self.focus_to = Some(Return::Close);
+    }
+
     /// Whether the pane is open on `room`.
     pub(crate) fn shows(&self, room: &str) -> bool {
         self.room.as_deref() == Some(room)
@@ -120,7 +133,7 @@ fn role_in(list: &Members, person: &str) -> Option<MemberRole> {
     list.people.iter().find(|(address, _)| address == person).map(|(_, role)| *role)
 }
 
-fn role_word(role: MemberRole) -> &'static str {
+pub(crate) fn role_word(role: MemberRole) -> &'static str {
     match role {
         MemberRole::Guest => "guest",
         MemberRole::Member => "member",
@@ -129,12 +142,12 @@ fn role_word(role: MemberRole) -> &'static str {
     }
 }
 
-fn role_given(change: MemberChange) -> Option<MemberRole> {
+pub(crate) fn role_given(change: MemberChange) -> Option<MemberRole> {
     match change {
         MemberChange::MakeMember => Some(MemberRole::Member),
         MemberChange::MakeAdmin => Some(MemberRole::Admin),
         MemberChange::MakeOwner => Some(MemberRole::Owner),
-        MemberChange::Add | MemberChange::Remove => None,
+        MemberChange::Add | MemberChange::Remove | MemberChange::AllowPosts | MemberChange::StopPosts => None,
     }
 }
 
@@ -145,18 +158,24 @@ fn only_owner(list: &Members) -> bool {
 
 /// What the person may do to someone with `role` (`own`: to themselves, other than leaving), by the server's rules: an
 /// owner gives any role and removes anyone, and steps down once someone else is an owner; an admin only acts on those
-/// below an admin.
-fn choices(list: &Members, role: MemberRole, own: bool) -> Vec<MemberChange> {
+/// below an admin. Both let a member post where only admins may, or no longer: `posts` says whether the person is let,
+/// and is none where nobody needs to be (T540). A service with any role is let post,
+/// or only suggest messages (T555), and is not offered to be made an admin or owner: nobody could ask it for anything, and
+/// the last owner could leave the room to it.
+fn choices(list: &Members, (person, role): (&str, MemberRole), own: bool, posts: Option<bool>) -> Vec<MemberChange> {
     let roles = list.changes == Changes::Any;
     let removes = list.changes != Changes::Fixed;
     let mut offered = Vec::new();
+    if let Some(let_post) = posts.filter(|_| list.mine >= MemberRole::Admin && (role == MemberRole::Member || is_service(person))) {
+        offered.push(if let_post { MemberChange::StopPosts } else { MemberChange::AllowPosts });
+    }
     match (list.mine, own) {
         (MemberRole::Owner, false) => {
             if roles {
                 offered.extend(
                     [MemberChange::MakeMember, MemberChange::MakeAdmin, MemberChange::MakeOwner]
                         .into_iter()
-                        .filter(|change| role_given(*change) != Some(role)),
+                        .filter(|change| role_given(*change) != Some(role) && (*change == MemberChange::MakeMember || !is_service(person))),
                 );
             }
             if removes {
@@ -177,17 +196,40 @@ fn choices(list: &Members, role: MemberRole, own: bool) -> Vec<MemberChange> {
     offered
 }
 
-/// Whether the person has a Change button in `list`.
-fn offers(list: &Members, person: &str, me: &str) -> bool {
-    role_in(list, person).is_some_and(|role| !choices(list, role, person == me).is_empty())
+fn is_service(address: &str) -> bool {
+    crewcraft_proto::service::name_of(address).is_some()
 }
 
-/// What a change is called on its button.
-fn choice_text(change: MemberChange, own: bool) -> &'static str {
+/// Whether the person has a Change button in `list`.
+fn offers(list: &Members, person: &str, me: &str, posts: Option<bool>) -> bool {
+    role_in(list, person).is_some_and(|role| !choices(list, (person, role), person == me, posts).is_empty())
+}
+
+/// Of whom a room says whether they may post.
+#[derive(Clone, Copy)]
+struct Says {
+    /// Of its members: only admins may.
+    members: bool,
+    /// Of its services (T555): it is no conversation of the people in it, such as a direct message with one.
+    services: bool,
+}
+
+/// Whether `person` is let post though only admins may, or for a service whether it posts and does not only suggest
+/// messages; none in a room that does not say it, or when the server does not.
+fn let_post(posters: Option<&Vec<String>>, says: Says, person: &str) -> Option<bool> {
+    posters.filter(|_| if is_service(person) { says.services } else { says.members }).map(|posters| posters.iter().any(|poster| poster == person))
+}
+
+/// What a change to `person` is called on its button.
+fn choice_text(person: &str, change: MemberChange, own: bool) -> &'static str {
     match (change, own) {
+        (MemberChange::AllowPosts, _) if is_service(person) => "Let it post",
+        (MemberChange::StopPosts, _) if is_service(person) => "Let it only suggest messages",
         (MemberChange::Add, _) => "Add",
         (MemberChange::Remove, true) => "Leave room",
         (MemberChange::Remove, false) => "Remove from room",
+        (MemberChange::AllowPosts, _) => "Allow to post",
+        (MemberChange::StopPosts, _) => "Stop allowing to post",
         (MemberChange::MakeMember, true) => "Become a member",
         (MemberChange::MakeAdmin, true) => "Become an admin",
         (MemberChange::MakeOwner, true) => "Become an owner",
@@ -199,7 +241,7 @@ fn choice_text(change: MemberChange, own: bool) -> &'static str {
 
 /// Whether the pane asks before it sends the change: what takes someone out, and what the person cannot undo
 /// themselves.
-fn asks_first(change: MemberChange, own: bool) -> bool {
+pub(crate) fn asks_first(change: MemberChange, own: bool) -> bool {
     own || matches!(change, MemberChange::Remove | MemberChange::MakeOwner)
 }
 
@@ -209,8 +251,8 @@ fn question(room: &str, person: &str, change: MemberChange, own: bool) -> (Strin
         (MemberChange::Remove, true) => (format!("Leave {room}? You will no longer see its messages."), "Stay", "Leave room"),
         (MemberChange::Remove, false) => (format!("Remove {person} from {room}?"), "Keep", "Remove"),
         (MemberChange::MakeOwner, false) => (format!("Make {person} an owner? They will be able to remove you."), "Cancel", "Make owner"),
-        (_, true) => ("Stop being an owner? Only an owner can make you one again.".to_owned(), "Cancel", choice_text(change, true)),
-        (_, false) => (format!("{} for {person}?", choice_text(change, false)), "Cancel", choice_text(change, false)),
+        (_, true) => ("Stop being an owner? Only an owner can make you one again.".to_owned(), "Cancel", choice_text(person, change, true)),
+        (_, false) => (format!("{} for {person}?", choice_text(person, change, false)), "Cancel", choice_text(person, change, false)),
     }
 }
 
@@ -220,6 +262,8 @@ fn doing(person: &str, change: MemberChange, own: bool) -> String {
         MemberChange::Add => format!("Adding {person}..."),
         MemberChange::Remove if own => "Leaving...".to_owned(),
         MemberChange::Remove => format!("Removing {person}..."),
+        MemberChange::AllowPosts => format!("Allowing {person} to post..."),
+        MemberChange::StopPosts => format!("Stopping {person} from posting..."),
         MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {
             if own {
                 "Changing your role...".to_owned()
@@ -231,10 +275,13 @@ fn doing(person: &str, change: MemberChange, own: bool) -> String {
 }
 
 /// What it says once the change is made.
-fn done(person: &str, change: MemberChange, own: bool) -> String {
+pub(crate) fn done(person: &str, change: MemberChange, own: bool) -> String {
     let role = match change {
         MemberChange::Add => return format!("Added {person}."),
         MemberChange::Remove => return format!("Removed {person}."),
+        MemberChange::AllowPosts => return format!("{person} is allowed to post now."),
+        MemberChange::StopPosts if is_service(person) => return format!("{person} only suggests messages here now."),
+        MemberChange::StopPosts => return format!("{person} is no longer allowed to post."),
         MemberChange::MakeMember => "a member",
         MemberChange::MakeAdmin => "an admin",
         MemberChange::MakeOwner => "an owner",
@@ -242,9 +289,15 @@ fn done(person: &str, change: MemberChange, own: bool) -> String {
     if own { format!("You are now {role}.") } else { format!("{person} is now {role}.") }
 }
 
-fn row_text(address: &str, role: MemberRole, own: bool) -> String {
+/// `posts` as `let_post` says it.
+fn row_text(address: &str, role: MemberRole, own: bool, posts: Option<bool>) -> String {
     let role = role_word(role);
-    if own { format!("{address} (you), {role}") } else { format!("{address}, {role}") }
+    let posts = match posts {
+        Some(false) if is_service(address) => ", only suggests messages",
+        Some(true) if !is_service(address) => ", allowed to post",
+        _ => "",
+    };
+    if own { format!("{address} (you), {role}{posts}") } else { format!("{address}, {role}{posts}") }
 }
 
 /// Focus `response` if it is the control `focus_to` names, once.
@@ -292,7 +345,7 @@ impl Window {
             return;
         }
         let open = self.members.shows(room);
-        let button = ui.add(Button::selectable(open, "Members"));
+        let button = ui.add(Button::selectable(open, "Members").frame_when_inactive(true));
         take_focus(&mut self.members.focus_to, &Return::Open, &button);
         if button.clicked() {
             self.toggle_members(room);
@@ -354,8 +407,11 @@ impl Window {
         }
         let show = self.members_show();
         let adds = self.adds_to(&members);
+        let says = self.says_who_posts(room, members.changes);
         let me = &self.email;
         let pane = &mut self.members;
+        let posters = pane.posters.as_ref();
+        let offers = |members: &Members, person: &str| offers(members, person, me, let_post(posters, says, person));
         let before = pane.list.take();
         let stale = |person: &str| before.as_deref().is_none_or(|old| old.mine != members.mine || role_in(old, person) != role_in(&members, person));
         let mut closed = None;
@@ -377,19 +433,58 @@ impl Window {
             }
         }
         pane.focus_to = match pane.focus_to.take() {
-            Some(Return::Change(person)) if !offers(&members, &person, me) => Some(Return::Close),
+            Some(Return::Change(person)) if !offers(&members, &person) => Some(Return::Close),
             Some(Return::Find) if !adds => Some(Return::Close),
             Some(Return::Leave) if no_leave => Some(Return::Close),
             Some(to) => Some(to),
             None if on_leave && no_leave => Some(Return::Close),
             None => match was_on {
-                Some(person) if !offers(&members, &person, me) => Some(Return::Close),
+                Some(person) if !offers(&members, &person) => Some(Return::Close),
                 Some(person) if closed.as_ref() == Some(&person) => Some(Return::Change(person)),
                 _ => None,
             },
         };
         pane.list = Some(Arc::new(members));
         pane.failed = None;
+    }
+
+    fn says_who_posts(&self, room: &str, changes: Changes) -> Says {
+        Says { members: self.details.ruled(room), services: changes == Changes::Any || self.teams.kind(room).is_some() }
+    }
+
+    /// What the person may do now to `person`, one of those listed.
+    fn offered_to(&self, person: &str) -> Vec<MemberChange> {
+        let Some((list, room)) = self.members.list.as_deref().zip(self.members.room.as_deref()) else { return Vec::new() };
+        let posts = let_post(self.members.posters.as_ref(), self.says_who_posts(room, list.changes), person);
+        role_in(list, person).map_or_else(Vec::new, |role| choices(list, (person, role), person == self.email, posts))
+    }
+
+    /// Make a `change` to what rows of the open pane offer (T540). Choices that are not the same any more are put away, so that
+    /// nobody presses what a button said before; focus that was in a row goes to a control that is still there.
+    pub(crate) fn members_offer(&mut self, change: impl FnOnce(&mut Self)) {
+        let choosing = self.members.choosing.clone();
+        let offered = |window: &Self| choosing.as_deref().map(|person| window.offered_to(person));
+        let before = offered(self);
+        change(self);
+        let closed = offered(self) != before;
+        if closed {
+            self.members.asking.take_if(|(person, _)| Some(&*person) == choosing.as_ref());
+            self.members.choosing = None;
+        }
+        let Some(row) = self.members.focus_row.clone().filter(|_| self.members.drawn) else { return };
+        if self.offered_to(&row).is_empty() {
+            self.members.focus_to = Some(Return::Close);
+        } else if closed && choosing.as_ref() == Some(&row) {
+            self.members.focus_to = Some(Return::Change(row));
+        }
+    }
+
+    /// Who can post in `room` though only admins may (T540).
+    pub(crate) fn posters_listed(&mut self, room: &str, people: Vec<String>) {
+        if self.members.shows(room) {
+            self.details.lets_post = true;
+            self.members_offer(|window| window.members.posters = Some(people));
+        }
     }
 
     pub(crate) fn members_failed(&mut self, room: &str, reason: String) {
@@ -420,7 +515,7 @@ impl Window {
                 MemberChange::Add => {}
                 // Their row goes with the next list.
                 MemberChange::Remove => pane.focus_to = Some(if adds { Return::Find } else { Return::Close }),
-                MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {
+                MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner | MemberChange::AllowPosts | MemberChange::StopPosts => {
                     pane.focus_to = Some(Return::Change(person.to_owned()))
                 }
             }
@@ -454,7 +549,7 @@ impl Window {
     pub(crate) fn members_escape(&mut self) {
         let me = &self.email;
         let pane = &mut self.members;
-        if self.details.unask(pane.room.as_deref()) {
+        if self.details.unask(pane.room.as_deref()) || self.sharing.unask(pane.room.as_deref()) {
             return;
         }
         if let Some((person, change)) = pane.asking.take() {
@@ -473,7 +568,17 @@ impl Window {
     }
 
     pub(crate) fn members_ui(&mut self, ui: &mut Ui, room: &str) {
-        let label = self.label(room);
+        let kind = self.teams.kind(room);
+        let team = self.teams.of(room).cloned();
+        // The people of General are the team's.
+        let general_of = team.as_ref().filter(|_| kind == Some(ChannelKind::General));
+        let label = general_of.map_or_else(|| self.label(room), |team| team.name.clone());
+        let leaves = match kind {
+            Some(ChannelKind::General) => "Leave team",
+            Some(ChannelKind::Private) => "Leave channel",
+            Some(ChannelKind::Whole) | None => "Leave room",
+        };
+        let mut open_team = false;
         self.members.drawn = true;
         let me = self.email.clone();
         let archive = self.archived.contains(room);
@@ -483,9 +588,16 @@ impl Window {
         let now = self.clock.map_or(0, |clock| (clock.now_ms)());
         let away = |person: &str| self.status.absence_of(person, &me, now).map(|absence| crate::away_words(self.clock, absence));
         let away: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| away(person)).collect();
+        let works = |person: &str| self.working.of(person, &me).map(|hours| crate::hours_words(self.clock, hours));
+        let works: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| works(person)).collect();
         let status = &self.status;
-        let looked_into = self.look_into.offered;
+        let cards = self.directory.offered;
+        let faces = self.faces.clone();
+        let mut card = None;
+        let (looked_into, service_looks) = (self.look_into.offered, self.look_into.service_looks);
+        let says = self.says_who_posts(room, self.members.list.as_deref().map_or(Changes::Fixed, |list| list.changes));
         let details = &mut self.details;
+        let (teams, sharing) = (&self.teams.list, &mut self.sharing);
         let pane = &mut self.members;
         let busy = pane.changing.is_some();
         let warn = ui.visuals().warn_fg_color;
@@ -513,16 +625,33 @@ impl Window {
                 (None, None) => {}
             }
             let Some(list) = pane.list.clone() else { return };
+            if let Some(team) = general_of {
+                ui.label(format!("Everyone here is in every channel of {}, but for the private ones.", team.name));
+            } else if let Some(team) = team.as_ref().filter(|_| kind == Some(ChannelKind::Private)) {
+                ui.label(format!("This channel is private: only the people here see it. Whoever is added must be in {} already.", team.name));
+            } else if let Some(team) = &team {
+                ui.label(match sharing.names(room) {
+                    Some(names) => format!("This channel is shared: everyone in {names} is in it. People are added and removed for a whole team."),
+                    None => format!("Everyone in {} is in this channel. People are added and removed for the whole team.", team.name),
+                });
+                open_team = ui.button(format!("Show the members of {}", team.name)).clicked();
+            }
             // An admin or an owner gives the room another name or topic here (T319c): a direct message, someone's
             // notes and an archive are named for their people.
-            if details.offered && list.mine >= MemberRole::Admin && list.changes != Changes::Fixed {
-                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, (list.changes == Changes::Any).then_some(&*label), &mut commands));
+            if details.offered && list.mine >= MemberRole::Admin && (list.changes != Changes::Fixed || kind.is_some()) {
+                let archives = list.changes == Changes::Any || kind.is_some();
+                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, archives.then_some(&*label), &mut commands));
+            }
+            if kind == Some(ChannelKind::Whole) {
+                part(ui, ("members-share", ""), |ui| {
+                    sharing.share_ui(ui, (room, &label), list.mine >= MemberRole::Admin, archive, teams, &mut commands)
+                });
             }
             if adds {
                 ui.add_space(8.0);
                 let find_label = ui.label("Find people by email address");
                 let find = ui
-                    .add(TextEdit::singleline(&mut pane.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(f32::INFINITY))
+                    .add(crate::one_line(&mut pane.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(f32::INFINITY))
                     .labelled_by(find_label.id);
                 take_focus(&mut pane.focus_to, &Return::Find, &find);
                 // Enter stays here: nobody is added by a search, only by their own button.
@@ -553,11 +682,13 @@ impl Window {
             for (index, (address, role)) in list.people.iter().enumerate() {
                 let shown = shown.get(index).cloned().flatten();
                 let own = *address == me;
-                let offered = choices(&list, *role, own);
+                let posts = let_post(pane.posters.as_ref(), says, address);
+                let offered = choices(&list, (address, *role), own, posts);
                 part(ui, ("members-row", address), |ui| {
                     let mut focused = false;
                     ui.horizontal_wrapped(|ui| {
-                        let mut text = row_text(address, *role, own);
+                        faces.draw(ui, address, address, IN_LIST);
+                        let mut text = row_text(address, *role, own, posts);
                         if let Some(shown) = &shown {
                             status.mark(ui, shown.state, ui.text_style_height(&egui::TextStyle::Body));
                             text = format!("{text}. {}", crate::shown_words(shown));
@@ -565,7 +696,13 @@ impl Window {
                         if let Some(Some(away)) = away.get(index) {
                             text = format!("{text}. {away}");
                         }
+                        if let Some(Some(works)) = works.get(index) {
+                            text = format!("{text}. Works {works}");
+                        }
                         ui.label(text);
+                        if cards && crewcraft_proto::service::name_of(address).is_none() {
+                            card = Self::card_button(ui, address).or(card.take());
+                        }
                         if offered.is_empty() {
                             return;
                         }
@@ -599,7 +736,7 @@ impl Window {
                     } else if pane.choosing.as_ref() == Some(address) {
                         ui.horizontal_wrapped(|ui| {
                             for (index, change) in offered.iter().enumerate() {
-                                let text = choice_text(*change, own);
+                                let text = choice_text(address, *change, own);
                                 let button = ui.add_enabled(!busy, Button::new(text));
                                 if !own {
                                     ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("{text}: {address}")));
@@ -631,13 +768,19 @@ impl Window {
                 });
             }
             // Nobody else can read somebody's own notes.
-            let notes = list.changes == Changes::Fixed && list.people.len() == 1 && !archive;
+            let direct = list.changes == Changes::Fixed && !archive && kind.is_none();
+            let notes = direct && list.people.len() == 1;
             if looked_into && !notes {
                 ui.add_space(8.0);
                 Self::look_into_note(ui);
             }
+            if service_looks && !direct {
+                ui.add_space(8.0);
+                Self::service_looks_note(ui);
+            }
             ui.add_space(8.0);
             part(ui, ("members-leave", ""), |ui| match list.changes {
+                Changes::Fixed if kind.is_some() => {}
                 Changes::Fixed if archive => {
                     ui.label("This is an archive. Who is in it cannot be changed.");
                 }
@@ -651,8 +794,8 @@ impl Window {
                     if only_owner(&list) {
                         ui.label("You are the only owner. Make someone else an owner before you leave, or hide the room.");
                     } else if pane.asking.as_ref().is_some_and(|(person, change)| *person == me && *change == MemberChange::Remove) {
-                        let (text, safe, go) = question(&label, &me, MemberChange::Remove, true);
-                        match ask_ui(ui, (&text, safe, go), None, busy, &mut pane.focus_to, &mut focus_leave) {
+                        let (text, safe, _) = question(&label, &me, MemberChange::Remove, true);
+                        match ask_ui(ui, (&text, safe, leaves), None, busy, &mut pane.focus_to, &mut focus_leave) {
                             Answer::Safe => {
                                 pane.asking = None;
                                 pane.focus_to = Some(Return::Leave);
@@ -661,7 +804,7 @@ impl Window {
                             Answer::Waiting => {}
                         }
                     } else {
-                        let leave = ui.add_enabled(!busy, Button::new("Leave room"));
+                        let leave = ui.add_enabled(!busy, Button::new(leaves));
                         take_focus(&mut pane.focus_to, &Return::Leave, &leave);
                         focus_leave |= leave.has_focus();
                         if leave.clicked() {
@@ -697,8 +840,15 @@ impl Window {
             commands.push(Command::ShowMembers { room: Some(room.to_owned()) });
         }
         self.actions.extend(commands.into_iter().map(Action::Room));
+        if let Some((person, button)) = card {
+            self.open_card(&person, Some(button));
+        }
         if close {
             self.close_members();
+        }
+        if let Some(general) = team.as_ref().and_then(general).filter(|_| open_team) {
+            self.go_to_room(general);
+            self.open_members(general);
         }
     }
 }

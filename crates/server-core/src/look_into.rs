@@ -2,7 +2,8 @@
 //!
 //! Owns: `DurableServer::look_into`, called by `connection.rs`, which asks who is a moderator. Every page is handed to
 //! `take_looked` for the audit log, and whoever sends the answer sends it only once that is written. A person's own
-//! notes are in no list, and asking for them is answered like asking for a room there is not.
+//! notes are in no list, and asking for them is answered like asking for a room there is not. For a service (task T554) the
+//! same goes for every direct message.
 
 use crewcraft_proto::look_into::{Ask, MAX_LOOK, MAX_LOOK_TEXT, Page, RoomPlace, SomeMessage, SomeRoom};
 use crewcraft_proto::message::MAX_NAME;
@@ -31,15 +32,24 @@ impl DurableServer {
 
     /// What `ask` is about, and whether there are more. `NoSuchRoom` for somebody's own notes too.
     pub fn look_into(&mut self, ask: &Ask) -> Result<(Page, bool), ServerError> {
+        self.look(ask, false)
+    }
+
+    /// The same for a service: as if there were no direct messages (task T554).
+    pub fn service_look_into(&mut self, ask: &Ask) -> Result<(Page, bool), ServerError> {
+        self.look(ask, true)
+    }
+
+    fn look(&mut self, ask: &Ask, for_service: bool) -> Result<(Page, bool), ServerError> {
         match ask {
             Ask::Rooms { words, after } => {
-                let page = self.every_room(words, after.as_ref());
+                let page = self.every_room(words, after.as_ref(), for_service);
                 // The audit log takes no control characters, and must take this.
                 self.looked.push(Looked::AtRooms { words: words.trim().replace(char::is_control, " ") });
                 Ok(page)
             }
             Ask::Messages { room, before } => {
-                if crate::direct::is_notes(&self.server, room) || self.server.room(room).is_err() {
+                if self.is_kept_from(room, for_service) || self.server.room(room).is_err() {
                     return Err(ServerError::NoSuchRoom);
                 }
                 let (messages, more) = self.messages_before(room, *before);
@@ -51,6 +61,11 @@ impl DurableServer {
         }
     }
 
+    /// Whether `slug` is nobody's to look into: somebody's own notes, and for a service any direct message.
+    fn is_kept_from(&self, slug: &str, service: bool) -> bool {
+        crate::direct::is_notes(&self.server, slug) || (service && crate::direct::is_direct(&self.server, slug))
+    }
+
     /// The people of a direct message, none for another room; and what the room is called, a direct message by its people.
     fn called(&self, slug: &str) -> (Vec<String>, String) {
         if crate::direct::is_direct(&self.server, slug) {
@@ -59,7 +74,12 @@ impl DurableServer {
             let called = people.join(" and ");
             return (people, called);
         }
-        (Vec::new(), clip(self.server.room_name(slug).unwrap_or(slug), MAX_ROOM_NAME))
+        (Vec::new(), clip(&crate::teams::full_name(&self.server, slug).unwrap_or_else(|| slug.to_owned()), MAX_ROOM_NAME))
+    }
+
+    /// What a room is called for somebody who looks after the server and need not be in it, a channel with its team.
+    pub fn called_outside(&self, slug: &str) -> String {
+        self.called(slug).1
     }
 
     /// The words of the message at `cursor`, then the names of its files.
@@ -72,12 +92,12 @@ impl DurableServer {
         if names.is_empty() || text.starts_with("Files: ") { text } else { format!("{text}\nFiles: {}", names.join(", ")) }
     }
 
-    fn every_room(&self, words: &str, after: Option<&RoomPlace>) -> (Page, bool) {
+    fn every_room(&self, words: &str, after: Option<&RoomPlace>, for_service: bool) -> (Page, bool) {
         let words = words.trim().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&words);
         let mut rooms = Vec::new();
         for (slug, room) in self.server.every_room() {
-            if slug.len() > MAX_NAME || crate::direct::is_notes(&self.server, slug) {
+            if slug.len() > MAX_NAME || self.is_kept_from(slug, for_service) {
                 continue;
             }
             let newest = self.previews.get(slug).and_then(|messages| messages.keys().next_back());

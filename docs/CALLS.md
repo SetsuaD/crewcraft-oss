@@ -70,8 +70,8 @@ SFU can read the RTP headers and feedback it needs but not the media.
   suites, with the RFC's test vectors as the test. AES-GCM through `ring`, which the TLS stack already brings (no new
   native code).
 - T360d, keys. Each participant makes a random **sender key** per call and sends it to each other admitted
-  participant through the chat server, sealed to that participant's device key (ECDH P-256 with the device's
-  enrolled key, HKDF, AES-GCM; all in `ring`). The chat server relays sealed keys and can read none of them. When
+  participant through the chat server, sealed to a key that participant's device makes for its calls and publishes there
+  (X25519 with `curve25519-dalek`, HKDF and AES-GCM with `ring`; `crates/sframe/src/seal.rs`). The chat server relays sealed keys and can read none of them. When
   anyone leaves or is removed, everyone makes a new sender key (a new key id) and the departed device never receives
   it: removed means removed for the media too. In-call chat uses the same keys.
 - The client shows that a call is end-to-end encrypted, and that recording or transcription, when they come, need a
@@ -179,10 +179,16 @@ takes eight cameras and one screen share. Encoded VP8 frames go in and come out;
 window come next.
 
 - **Keys.** Each picture is a stream of its own under the person's sender key. Its SFrame key id is the sender key's id
-  plus 2^32 for the camera and 2^33 for the screen share, and the voice keeps the plain id. SFrame derives a key and a
+  plus 2^32 for the camera and 2 times 2^32 for the screen share, and the voice keeps the plain id. SFrame derives a key and a
   nonce from the key id, so no counter is ever used twice under one key, and a gap in a picture is no gap in the voice.
   Whoever opens a frame knows from its key whose it is and which picture, so the server announces nothing and cannot
   pass a screen share off as a camera.
+- **What of a frame can be read (T370m).** The whole VP8 frame is encrypted, and before it stands a readable beginning: 10
+  bytes for a keyframe (three zeros, then the start code and size as VP8 has them) and one byte, 1, for any other. A
+  browser looks there for keyframes before it hands a frame to the code that decrypts it, and one who came late would never
+  see a picture if it found none. The encryption vouches for the beginning. So the media server and the network can tell
+  which frames are keyframes and how large the picture is, which the size of the packets shows roughly anyway. Apps from
+  before this do not see the pictures of later ones, nor the other way round; everybody hears everybody.
 - **Gaps.** A frame builds on the one before. The counters show when one is missing, and then nothing is handed to the
   decoder until a keyframe is here, which is asked for every half second. A frame that was already there is never shown
   again.
@@ -289,7 +295,7 @@ keeps `crewcraft-audio` and `opus-pure` free of C.
 **Built (T449).** `crates/call-media` (`crewcraft-call-media`) is the app's side of a call's sound: `CallMedia` makes the
 offer for the media server (one section for this person's voice, 15 to receive others), codes and encrypts 20 ms frames
 from the microphone, and mixes what the others say. It has no sockets, no devices and no clock of its own; the app gives
-it those, and the keys (`call_crypto.rs`). A frame says only its key id, and everybody counts key ids from 1, so the key
+it those, and the keys (`crates/call-crypto`). A frame says only its key id, and everybody counts key ids from 1, so the key
 that opens a frame says who sent it. Frames are played in the order of the counter inside the encryption, each once, so the
 media server cannot repeat or reorder what somebody said. When a connection is lost, a new session in the same
 `CallMedia` goes on with the frame counter: two frames with one counter under one key would give the key away. Muting sends
@@ -362,9 +368,31 @@ and who reacted, as it sees who is in the call.
   picture goes before that.
 - **Muting others is a request that apps follow.** The app mutes its microphone once and says who asked; its person may
   unmute. The sound is end-to-end encrypted and the server could not tell silence from speech, so nothing is enforced
-  there: an older app stays on, and a changed app could. Who must not be heard is removed from the room.
+  there: an older app stays on, and a changed app could. Who must not be heard is no presenter where only presenters may
+  speak (below), or is removed from the room.
 - `crewcraft lab call` takes `hand up`, `hand down`, `react NAME`, and for whoever leads `mute others`, `hands down`,
   `hand down PERSON`, `spotlight PERSON` and `spotlight off`.
+
+**Who may speak and present, built (T565).** Everybody may speak, show a camera and share a screen when a call begins.
+Whoever leads it can leave each of the three to presenters, and says who presents (`crates/proto/src/call_roles.rs`).
+Whoever leads may always do everything.
+
+- **The media server enforces it.** The chat server tells it on the control connection what only some may send in a call,
+  and who they are (`Limits`), before anybody's offer for that call goes there and again on every new connection. What a
+  person may not send is passed on to nobody, whatever app they have.
+- The app mutes the microphone and stops the camera and the screen of somebody who may not have them on any more, says
+  why, and turns on nothing that nobody would get. What a person may do again is theirs to turn on.
+- The roles belong to the call and are in the journal: a presenter who comes back still is one, and after a restart the
+  call is as it was. The next call of the room begins without them, unless it is that of a meeting for which
+  they were chosen beforehand (docs/MEETINGS.md, T566).
+- A guest of a meeting is no presenter: where only presenters may speak, a guest listens.
+- An older app does not say that its person is not heard. Its call goes on, and nothing of it is passed on.
+- What a section carries is told by its place in the offer, and the media server cannot look into the pictures. So
+  somebody who may show a camera but no screen can, with a changed app, send their screen as a camera.
+- **Update the media server first.** One from before this ends the connection when it is told of limits. Nobody then
+  comes into the sound of a call that has or had some, and the other calls go on.
+- `crewcraft lab call` takes `only presenters` with any of `speak`, `show` and `share`, `everybody`, `present PERSON` and
+  `present no more PERSON`.
 
 **Cameras, built (T458).** A camera can be turned on in a call, and everybody in it gets the picture. `crates/video` has the
 cameras (`kessel-video`: V4L2, Media Foundation, AVFoundation, Camera2) and the codec (VP8 at no more than 640 by 480, 15
@@ -407,6 +435,81 @@ bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_st
 - One's own camera is shown as a mirror, except a phone's back camera. The others see it as it is.
 - The call has the window drawn when a picture arrives; nothing is drawn for the call otherwise.
 
+**The call in its own window, built (T562).** "Pop out the call" in the call bar, Ctrl+Shift+O or the Ctrl+K box moves the
+pictures and the buttons of the call into a second window of the system's (`crates/desktop-ui/src/call_window.rs`); the
+first window goes on with the rooms and keeps the microphone's button.
+
+- "Bring the call back", the same keys and closing that window all put the call back into the first one. None of them leaves
+  the call; "Leave call" does. The next call begins in the first window.
+- "Keep on top" holds the window above those of other apps. It is not offered on Wayland, where no app may ask for that.
+- The first window can be minimized meanwhile. Choosing what to share is asked there, and brings it back to the front.
+- Ctrl+D, Ctrl+Shift+D, Ctrl+Shift+H and Ctrl+Shift+O work in the call's window too.
+- A phone has no second window, and does not offer it.
+
+**A call on hold, built (T649).** "Hold" in the call bar, in the call's own window or in the Ctrl+K box puts the call on hold: the
+app closes the microphone, the speaker, the camera and a shared screen of that call, and the person stays in it. A bar for each
+call on hold says where it is and who is in it, with Resume and Leave. A call that rings meanwhile has "Hold and join" beside
+"Join"; "Join" alone leaves the call one is in, as before. Resuming a call while in another one puts that other one on hold.
+
+- On the wire it is act 12 of request 96 (`CallAct::Hold`), only with `more::CALL_HOLD`. The server tells who has the call on
+  hold in frame 203, and the media server drops them, so no device of theirs hears the call. Joining again ends it: there is no
+  act of its own for that. The server keeps it in memory only. After a restart the app says it again.
+- The app keeps its place in the call with a heartbeat each 20 seconds, and goes on exchanging keys, so whoever comes meanwhile
+  can be heard at once after Resume. Somebody muted is still muted then. The camera and a shared screen are not turned on again.
+- A hand that is up, a reaction and the spotlight go when the person puts the call on hold.
+- Going on with the call on another device ends the hold on this one.
+- The others read "On hold: ana@example.org.", and hear it from a screen reader. Nobody hears music. An app from before this
+  shows the person in the call as if they were silent, and so does the page for guests.
+- `crewcraft lab call` takes `hold` and `resume`, and `who` says who is on hold.
+
+**Moving a call to another device, built (T651).** A person who is in a call with one device reads "In call on another device" on
+their others, with "Move call here" in the room's header, on the page of calls and in the Ctrl+K box. Pressing it joins
+there as before, and the first device says that the call goes on on another one. An app that was closed without leaving is
+counted as in the call for up to 75 seconds, so it offers the same to the person who starts it again.
+
+**Ringing somebody into a call, built (T650).** "Add somebody" in the call bar, in the call's own window or in the Ctrl+K box finds
+a person by address and rings them for 30 seconds, also in a room they have muted, but not in their quiet times. Everybody in the
+call reads who is being rung, and whoever rang them is told when they did not answer.
+
+- Somebody who is not in the call's room is not added to it: they would read everything that was written there. The app asks
+  instead whether the call goes on in a new room, named after the people in it. It makes that room with everybody who is in the
+  call and the new person, starts the call there, leaves the old one and rings all of them. Nobody is moved: each joins the new
+  call or stays in the old one.
+- "Leave the call once they and somebody else are in it" hands the call over. With only two people in it nobody would be left to
+  talk to, so the app waits for a third. It gives up when nobody is being rung any more.
+- On the wire it is act 13 of request 96 (`CallAct::Ring`), with the same feature as a call on hold (`more::CALL_HOLD`). Frame 203
+  also tells who is being rung, and the person who is rung gets push 93 (`CallRung`) with the room's open call. Anybody in the
+  call may ring anybody of its room. The server keeps it in memory only.
+- Nobody is rung into a call with guests: one joins that through its meeting.
+- An app from before this does not ring for it. It rings when the call begins, as before.
+- `crewcraft lab call` takes `ring PERSON`, `bring PERSON` for the new room, and either with `and leave`.
+
+**Small groups, built (T652).** Whoever leads a call splits it with "Small groups" in the call bar, in the call's own window or in the
+Ctrl+K box: how many groups, for how long or until they bring everybody back, and who is in which. People are dealt into the
+groups in turn, and each can be put elsewhere before and while the call is split. Who is in no group, as whoever leads the call
+is at first, hears only the others who are in none. Everybody reads where they are, with whom and how many minutes are left.
+
+- **The media server enforces it.** The chat server tells it on the control connection who is in which group (`Groups`), before
+  anybody's offer for that call and again on every new connection, as it does with the presenters. What somebody sends is passed
+  on only within their group, whatever app they have. While the chat server cannot reach the media server, a change waits.
+- **The keys stay the whole call's.** Nobody gets sound or pictures of another group, so nobody can play them. Whoever runs the
+  media server could pass them on to somebody in the same call; they still cannot hear them themselves.
+- In a group everybody may speak, show a camera and share a screen, also where only presenters may outside. Outside the groups the
+  choice goes on as it was.
+- Whoever leads the call visits a group by putting themself into it. Anybody may leave their group, and is then in none; only who
+  leads the call puts them back. Raised hands are seen in the whole call, with the group, so that a group can ask for help.
+- A guest can be in a group. Their page says in which, and who is in another.
+- Who leaves the call and comes back is in their group again. Who joins while the call is split is in none until they are put into
+  one. When the last one leaves their group the call is not split any more.
+- The server keeps the time, so everybody comes back also when whoever split the call is gone. The groups are in the journal
+  (`Op::CallGroups`), so a restart of the server brings nobody together.
+- On the wire they are acts 14 and 15 of request 96 (`CallAct::Split` and `CallAct::Place`) with `more::CALL_GROUPS`, and frame 204
+  has the groups. An app from before this hears only its group too, but does not say so.
+- **Update the media server first**, as for the presenters. One from before this ends the connection when it is told of groups.
+  Nobody then comes into the sound of that call; the other calls go on.
+- `crewcraft lab call` takes `groups NUMBER` with or without `for MINUTES`, `groups off`, `group NUMBER` or `group off` for
+  oneself, and either with a PERSON.
+
 **Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.
 
 - Where the system has a dialog of its own to choose with, that one asks (Linux through its portal, macOS 14). Elsewhere
@@ -444,8 +547,9 @@ before).
   It is tried again after 15 seconds, and after twice as long each time that was too early, up to five minutes; a
   try that fails ends at once.
 - The call bar says so (T465): "Your connection is too slow for the screen of ...". Whoever shows a picture
-  sends a mark each second, a sealed frame of one byte. The server passes frames that small on also where there is no room
-  for the picture, and an app that gets nothing but marks for three seconds says what is missing.
+  sends a mark each second, a sealed frame that begins with the byte 3 and counts under a key id of its own (3 and 4 times
+  2^32 above the sender key's). The server passes it on only where there is no room for the picture, and an app that gets
+  nothing but marks for three seconds says what is missing.
 - A picture that begins while a connection does not carry everything waits until it is known whether there is room.
 - When a connection turns out to be too narrow, the voice breaks up for the first seconds: some four in the tests.
 
@@ -461,6 +565,60 @@ the microphone once in a call; until they allow it, they hear the others and the
 chooses the devices: it takes the headset that is connected, so there is no Sound button. A call goes on behind other
 apps and with the screen off, on Android through a service with a notification (T456). [MOBILE.md](MOBILE.md) says
 what each phone does.
+
+**Voice messages, built (T567).** Not a call, but on the same devices: `apps/crewcraft/src/voice_clip.rs` records with the
+microphone chosen for calls and plays on the speaker chosen for them, each on a thread of its own, and
+`crates/audio/src/clip.rs` codes it as Opus in Ogg (RFC 7845), mono, about 24 kbit/s, 180 KB a minute. The echo and noise
+filter of calls does not run on it. Nothing is written to the disk: what was recorded goes to the room as an upload, and what
+is played is fetched into memory, at most 8 MiB. None begins in a call, and joining one ends a recording. A file from
+somebody else is read with limits: what is damaged ends it early, and it is never played for longer than the sound in it.
+
+**Nobody answered, built (T568).** When a call that the person began in a direct message is over and the other one was
+never in it, the row above the message box offers to leave a voice message (`crates/desktop-ui/src/unanswered.rs`). It is
+the voice message above, sent like any other: the server knows nothing of it. The window decides from the call's own
+reports, so an app that was not in the call offers nothing. `crewcraft call` says that nobody else came.
+
+**How a call was, built (T580).** An app that leaves a call says once how its sound was: `CallReport`
+(`crates/proto/src/call_report.rs`), with how far the connection came, how long that took, how often it was lost, how many
+seconds it was good and poor, and whether there was a microphone and a speaker. `apps/crewcraft/src/call_report.rs` keeps
+that during the call; every 5 seconds it asks the media session what was lost each way and how long a packet took
+(`CallMedia::take_carried`). The server takes a report only from somebody who was in that call, and adds it to the counts of
+the day the call started, which `crewcraft-server call-quality` shows ([SERVER.md](SERVER.md)). Nothing about what was said
+or shown is in it, nor an address or a device. Only the voices are judged, not the pictures.
+
+**A poor connection is said, built (T581).** What two looks in a row saw, the person is told until two in a row saw nothing of
+it: the others do not hear all they say, they do not hear all the others say, or what is said arrives late. The call bar and
+the call's own window say it, and `crewcraft call`; a screen reader hears it too, and that it is good again. When somebody else's
+way to the server is the bad one, the people who hear them are told that they do not hear everything: their app cannot
+know where it was lost.
+
+## Networks without UDP (T363d)
+
+**Built.** Some networks let no UDP out. The media server can take a call's media over TCP as well, as ICE over TCP (RFC 6544)
+does it, which browsers know too: each datagram has its length before it (RFC 4571), and everything in it is encrypted as on UDP.
+It is off until `media.toml` says where to listen, because an open TCP port can be seen by whoever scans for one, and the UDP
+socket cannot:
+
+```toml
+[media]
+tcp-listen = "0.0.0.0:3478"
+tcp-public-address = "203.0.113.10:443"   # optional: where people reach it, when it is not the IP of public-address
+                                          # with the port of tcp-listen
+```
+
+Port 443 gets through most often. The answer to whoever joins then names the address. An app that is not through on UDP after
+1.5 seconds connects there, at the IP address of the media server it already has, and ICE takes the way that works, UDP first.
+The next session of the call tries UDP first again. Apps from before this ignore the address.
+
+Nobody gets a byte from that port before a session of this server took their first datagram, which needs the password that the
+chat server handed out with the answer. Whoever sends anything else is cut off at once, whoever says nothing after 5 seconds. At
+most 64 such connections wait, 16 from one address; the oldest makes room. A connection from which no session takes anything any
+more is closed after 30 seconds.
+
+What a connection has no room for is lost, a whole datagram at a time, as on UDP: a voice that is late is worth nothing. Still, TCP
+holds back what comes after a lost packet, so on a bad network a call over TCP has more gaps than one over UDP.
+
+A network that lets out nothing but TLS, or only through a proxy, is not helped by this.
 
 ## The app (T360g)
 
@@ -479,7 +637,8 @@ device choice; in-call chat in the side pane. Missed calls in Activity.
 
 ## Later
 
-- The TCP 443 relay for restricted networks (a TLS-wrapped TURN-style relay answering only to its own server name).
+- A relay inside TLS on TCP 443, answering only to its own server name, for networks that let only TLS through: if ICE over TCP
+  (T363d) turns out not to be enough.
 - Guest meetings with the lobby, and staff-only meetings (REQUIREMENTS 2.5); the calendar: designed in [MEETINGS.md](MEETINGS.md).
-- Background blur without any outside service; picture-in-picture; a call-quality indicator.
+- Background blur without any outside service.
 - Recording and transcription, with consent and, for encrypted calls, a visible per-call opt-in.

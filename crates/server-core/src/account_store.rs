@@ -37,6 +37,7 @@ use crate::account_journal::{AccountJournal, AppendError, OpenError};
 use crate::account_op::{AccountOp, FORMAT, MAX_CERT, MAX_STR, NewPerson, decode_account_op, encode_account_op};
 use crate::devices::{Device, DeviceError, Devices};
 use crate::invites::{Invite, InviteBook, InviteError};
+use crate::joining::JoiningLink;
 use crate::seal::{SealError, Sealed, ServiceKey};
 use crate::service;
 
@@ -153,6 +154,10 @@ pub struct ServiceAccount {
     pub created_ms: u64,
     /// Removed for good: its devices are revoked, its invitations withdrawn, and its name stays taken.
     pub removed: bool,
+    /// People may write to it directly (task T552).
+    pub direct: bool,
+    /// It may read rooms it is not in (task T554).
+    pub looks: bool,
 }
 
 /// One device of a service: the invitation (by its bootstrap key) and the device.
@@ -216,6 +221,8 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     key: ServiceKey,
     people: BTreeMap<String, Person>,
     invites: InviteBook,
+    /// The link an organization's people join with (`joining`, task T637), also when it is over.
+    pub(crate) joining: Option<JoiningLink>,
     devices: Devices,
     /// Device id by SPKI SHA-256, every device ever registered (revoked ones too).
     keys: BTreeMap<[u8; 32], u64>,
@@ -230,6 +237,8 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     expected: std::collections::BTreeSet<String>,
     /// The people `set_moderator` made moderators.
     moderators: std::collections::BTreeSet<String>,
+    /// Those who look after its people (task T572).
+    administrators: std::collections::BTreeSet<String>,
     sessions: Sessions,
     /// The person each external `(issuer, subject)` signs in as, and the reverse (T611b).
     external: BTreeMap<(String, String), String>,
@@ -293,6 +302,7 @@ impl<L: AppendLog> AccountStore<L> {
             key,
             people: BTreeMap::new(),
             invites: InviteBook::new(),
+            joining: None,
             devices: Devices::new(),
             keys: BTreeMap::new(),
             certificates: BTreeMap::new(),
@@ -300,6 +310,7 @@ impl<L: AppendLog> AccountStore<L> {
             services: BTreeMap::new(),
             expected: std::collections::BTreeSet::new(),
             moderators: std::collections::BTreeSet::new(),
+            administrators: std::collections::BTreeSet::new(),
             sessions: Sessions::new(),
             external: BTreeMap::new(),
             bound: BTreeMap::new(),
@@ -349,7 +360,7 @@ impl<L: AppendLog> AccountStore<L> {
     }
 
     /// Validate, append, apply. The caller gets `Ok` only once the record is durable and applied.
-    fn commit(&mut self, op: AccountOp) -> Result<(), StoreError> {
+    pub(crate) fn commit(&mut self, op: AccountOp) -> Result<(), StoreError> {
         if self.poisoned {
             return Err(StoreError::Poisoned);
         }
@@ -454,14 +465,23 @@ impl<L: AppendLog> AccountStore<L> {
                 }
                 if self.services.contains_key(name) { Err(StoreError::ServiceExists) } else { Ok(()) }
             }
-            AccountOp::ServiceRemoved { name } => self.live_service(name),
-            AccountOp::Moderator { email, .. } => {
+            AccountOp::ServiceRemoved { name } | AccountOp::ServiceDirect { name, .. } | AccountOp::ServiceLooks { name, .. } => {
+                self.live_service(name)
+            }
+            AccountOp::Moderator { email, .. } | AccountOp::Administrator { email, .. } => {
                 canonical(email)?;
                 if self.people.contains_key(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
             }
             AccountOp::PersonReset { email } => {
                 canonical(email)?;
                 if self.knows(email) || self.invites.holds_for(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
+            }
+            AccountOp::Joining { link } => {
+                if link.as_ref().is_none_or(JoiningLink::valid) {
+                    Ok(())
+                } else {
+                    Err(StoreError::BadField)
+                }
             }
             AccountOp::PersonExpected { email } => {
                 canonical(email)?;
@@ -612,7 +632,7 @@ impl<L: AppendLog> AccountStore<L> {
                 Ok(())
             }
             AccountOp::ServiceCreated { name, now_ms } => {
-                self.services.insert(name.clone(), ServiceAccount { created_ms: *now_ms, removed: false });
+                self.services.insert(name.clone(), ServiceAccount { created_ms: *now_ms, removed: false, direct: false, looks: false });
                 Ok(())
             }
             AccountOp::ServiceRemoved { name } => {
@@ -622,12 +642,25 @@ impl<L: AppendLog> AccountStore<L> {
                 self.invites.revoke_for(&address);
                 Ok(())
             }
-            AccountOp::Moderator { email, on } => {
+            AccountOp::ServiceLooks { name, on } => {
+                self.services.get_mut(name).ok_or(StoreError::NoSuchService)?.looks = *on;
+                Ok(())
+            }
+            AccountOp::ServiceDirect { name, on } => {
+                self.services.get_mut(name).ok_or(StoreError::NoSuchService)?.direct = *on;
+                Ok(())
+            }
+            AccountOp::Moderator { email, on } | AccountOp::Administrator { email, on } => {
+                let role = if matches!(op, AccountOp::Moderator { .. }) { &mut self.moderators } else { &mut self.administrators };
                 if *on {
-                    self.moderators.insert(email.clone())
+                    role.insert(email.clone())
                 } else {
-                    self.moderators.remove(email)
+                    role.remove(email)
                 };
+                Ok(())
+            }
+            AccountOp::Joining { link } => {
+                self.joining = link.clone();
                 Ok(())
             }
             AccountOp::PersonExpected { email } => {
@@ -638,6 +671,7 @@ impl<L: AppendLog> AccountStore<L> {
                 self.people.remove(email);
                 self.expected.remove(email);
                 self.moderators.remove(email);
+                self.administrators.remove(email);
                 if let Some(identity) = self.bound.remove(email) {
                     self.external.remove(&identity);
                 }
@@ -802,6 +836,7 @@ impl<L: AppendLog> AccountStore<L> {
         let (bootstrap_pub, device_name, certificate) =
             (activation.bootstrap_pub, activation.device_name.trim().to_string(), activation.certificate.to_vec());
         let (spki_sha256, mut counter) = (activation.spki_sha256, activation.counter);
+        let another_device = new_person.is_none();
         if external.is_some()
             && let (None, Some(person)) = (&new_person, self.people.get(&email))
         {
@@ -822,6 +857,14 @@ impl<L: AppendLog> AccountStore<L> {
                 subject: subject.to_string(),
             },
         };
+        if another_device {
+            // Their other devices are asked again (docs/SPEC.md section 2, task T630). That comes first: no device is ever
+            // added without it. Should adding it fail after all, they only signed out for nothing.
+            self.check(&op)?;
+            for device in self.own_devices(&email, now_ms) {
+                self.sign_out_device(&email, device.number, now_ms)?;
+            }
+        }
         self.commit(op)?;
         Ok(device_id)
     }
@@ -923,14 +966,42 @@ impl<L: AppendLog> AccountStore<L> {
     /// Whether the person is a moderator (task T486). For somebody whose access an `authorizer` decides, it decides this too,
     /// with the capability "moderate"; for everybody else `set_moderator` does.
     pub fn moderates(&self, email: &str, authorizer: bool) -> bool {
+        self.has_role(email, authorizer, crewcraft_authz::Capability::Moderate, &self.moderators)
+    }
+
+    /// Make a person an administrator of the server, or no longer (task T572). `Ok(false)` when they were that already.
+    pub fn set_administrator(&mut self, email: &str, on: bool) -> Result<bool, StoreError> {
+        let changes = on != self.administrators.contains(email);
+        if changes || !self.people.contains_key(email) {
+            self.commit(AccountOp::Administrator { email: email.to_string(), on })?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether the person is an administrator (task T572), decided as `moderates` is, with the capability "administer".
+    pub fn administers(&self, email: &str, authorizer: bool) -> bool {
+        self.has_role(email, authorizer, crewcraft_authz::Capability::Administer, &self.administrators)
+    }
+
+    fn has_role(&self, email: &str, authorizer: bool, needs: crewcraft_authz::Capability, named: &std::collections::BTreeSet<String>) -> bool {
         if !self.can_take_part(email, authorizer) {
             return false;
         }
         if authorizer && self.bound.contains_key(email) {
             let grant = self.authorization.get(email).and_then(|record| record.grant.as_ref());
-            return grant.is_some_and(|grant| grant.capabilities.has(crewcraft_authz::Capability::Moderate));
+            return grant.is_some_and(|grant| grant.capabilities.has(needs));
         }
-        self.moderators.contains(email)
+        named.contains(email)
+    }
+
+    /// Whether an invitation for the person was not used yet.
+    pub fn invited(&self, email: &str) -> bool {
+        !self.poisoned && self.invites.holds_for(email)
+    }
+
+    /// The addresses such invitations are for, services among them.
+    pub fn all_invited(&self) -> impl Iterator<Item = &str> {
+        self.invites.addresses().filter(|_| !self.poisoned)
     }
 
     /// Let a person start over (task T468), in one record: their password, authenticator and binding to an external
@@ -964,6 +1035,43 @@ impl<L: AppendLog> AccountStore<L> {
     /// record. `NoSuchService` when there is none or it is already removed.
     pub fn remove_service(&mut self, name: &str) -> Result<(), StoreError> {
         self.commit(AccountOp::ServiceRemoved { name: name.to_string() })
+    }
+
+    /// Let people write to the service `name` directly, or no longer (task T552). `Ok(false)` when it was so already.
+    pub fn set_service_direct(&mut self, name: &str, on: bool) -> Result<bool, StoreError> {
+        self.live_service(name)?;
+        let changes = self.services.get(name).is_some_and(|account| account.direct != on);
+        if changes {
+            self.commit(AccountOp::ServiceDirect { name: name.to_string(), on })?;
+        }
+        Ok(changes)
+    }
+
+    /// Let the service `name` read rooms it is not in, or no longer (task T554). `Ok(false)` when it was so already.
+    pub fn set_service_looks(&mut self, name: &str, on: bool) -> Result<bool, StoreError> {
+        self.live_service(name)?;
+        let changes = self.services.get(name).is_some_and(|account| account.looks != on);
+        if changes {
+            self.commit(AccountOp::ServiceLooks { name: name.to_string(), on })?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether `address` is a service that may read rooms it is not in (task T554).
+    pub fn service_looks(&self, address: &str) -> bool {
+        let account = service::name_of(address).and_then(|name| self.services.get(name));
+        !self.poisoned && account.is_some_and(|account| account.looks && !account.removed)
+    }
+
+    /// Whether any service may (task T554).
+    pub fn any_service_looks(&self) -> bool {
+        self.services.values().any(|account| account.looks && !account.removed)
+    }
+
+    /// Whether `address` is a service people may write to directly (task T552).
+    pub fn takes_messages(&self, address: &str) -> bool {
+        let account = service::name_of(address).and_then(|name| self.services.get(name));
+        !self.poisoned && account.is_some_and(|account| account.direct && !account.removed)
     }
 
     /// The service account `name`, removed or not.

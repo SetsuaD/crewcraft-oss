@@ -301,6 +301,8 @@ fn office(features: u32) -> Office {
     let (mut bob, offered) = signed_in(scratch.0.join("bob"), join_for(&codes[1]), &seen, BOB, "sub-bob", &vaults.1);
     for app in [&mut alice, &mut bob] {
         assert!(app.act(Action::Room(Command::Sync { room: room.clone() })).is_empty());
+        // What is written before this is no news to the app.
+        poll_until(app, "the room", |update| matches!(update, Update::Snapshot { .. }));
     }
     Office { alice, bob, offered, room, _vaults: vaults, _running: running, _scratch: scratch }
 }

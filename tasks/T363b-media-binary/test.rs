@@ -205,6 +205,8 @@ fn settings_and_key_are_read_strictly() {
             server_name: MEDIA.to_owned(),
             listen: "127.0.0.1:0".parse().unwrap(),
             public_address: None,
+            tcp_listen: None,
+            tcp_public_address: None,
             chat_server_key: "chat-server.key".to_owned(),
             max_call_size: 8,
             control: None,

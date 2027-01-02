@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot, MAX_ACTIVITY_HISTORY, MAX_ACTIVITY_ITEMS};
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::mention::resolve_in;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_SNIPPET};
 
 use crate::calls::Calls;
@@ -23,19 +24,19 @@ pub enum ActivityError {
     Storage(DurableError),
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub(crate) struct Activity {
     people: HashMap<String, Personal>,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Personal {
     head: u64,
     seen: u64,
     items: VecDeque<Reference>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Reference {
     id: u64,
     room: String,
@@ -114,9 +115,19 @@ impl Activity {
                 self.edited_mentions(&view, MessageEvent { slug, actor, target: *target, parent: None, quoted: None, text, at_ms: *now_ms });
             }
             Op::React { .. } => self.reaction(&view, op, was_reacting),
-            Op::RemoveMember { slug, user, .. } | Op::Member { slug, person: user, change: MemberChange::Remove, .. } => {
+            // Whoever leaves a team's General room is out of its other channels too (task T533).
+            Op::RemoveMember { user, .. }
+            | Op::Member { person: user, change: MemberChange::Remove, .. }
+            | Op::LookedAfter { person: user, change: MemberChange::Remove, .. } => {
                 if let Some(person) = self.people.get_mut(user) {
-                    person.items.retain(|item| &item.room != slug);
+                    person.items.retain(|item| view.server.room(&item.room).is_ok_and(|room| room.role(user).is_some()));
+                }
+            }
+            // Nor does anyone keep those of a channel that is no longer shared with their team (task T539).
+            Op::ShareChannel { room: slug, on: false, .. } => {
+                let Ok(room) = view.server.room(slug) else { return };
+                for (user, person) in &mut self.people {
+                    person.items.retain(|item| &item.room != slug || room.role(user).is_some());
                 }
             }
             Op::Delete { slug, target, .. } | Op::DeleteReported { slug, target, .. } => {
@@ -274,12 +285,12 @@ impl Activity {
     }
 
     /// With `quotes`, the client reads quote rows; without, a quote with a mention is a mention and a plain one is left
-    /// out (task T342c).
+    /// out (task T342c). Without `any_reaction`, so is a reaction with an emoji that has no code (task T643).
     pub(crate) fn snapshot(
         &self,
         user: &str,
         filter: ActivityFilter,
-        quotes: bool,
+        (quotes, any_reaction): (bool, bool),
         view: ActivityView<'_>,
         saved: impl Fn(&str, u64) -> bool,
     ) -> ActivitySnapshot {
@@ -291,6 +302,7 @@ impl Activity {
             let kind = match item.kind {
                 ActivityKind::Quote { mentioned: false } if !quotes => continue,
                 ActivityKind::Quote { mentioned: true } if !quotes => ActivityKind::Message { mentioned: true, replied: false },
+                ActivityKind::Reaction { reaction: Reaction::Emoji(_) } if !any_reaction => continue,
                 kind => kind,
             };
             if item.id > person.seen {
@@ -382,10 +394,12 @@ pub(crate) fn observed_op(op: &Op) -> Option<Op> {
         | Op::Edit { .. }
         | Op::React { .. }
         | Op::RemoveMember { .. }
+        | Op::ShareChannel { .. }
         | Op::Delete { .. }
         | Op::DeleteReported { .. }
         | Op::CallEnd { .. }
         | Op::Member { change: MemberChange::Remove, .. }
+        | Op::LookedAfter { change: MemberChange::Remove, .. }
         | Op::MarkActivitySeen { .. } => Some(op.clone()),
         _ => None,
     }
@@ -401,15 +415,16 @@ fn clip(text: &str, limit: usize) -> String {
 
 impl DurableServer {
     pub fn activity(&self, user: &str, filter: ActivityFilter) -> ActivitySnapshot {
-        self.activity_for(user, filter, true)
+        self.activity_for(user, filter, (true, true))
     }
 
-    /// As `activity`, for a client that reads quote rows only if `quotes` (task T342c).
-    pub(crate) fn activity_for(&self, user: &str, filter: ActivityFilter, quotes: bool) -> ActivitySnapshot {
+    /// As `activity`, for a client that reads quote rows (task T342c) and rows of reactions with any emoji (task T643) only if
+    /// `rows` says so.
+    pub(crate) fn activity_for(&self, user: &str, filter: ActivityFilter, rows: (bool, bool)) -> ActivitySnapshot {
         self.activity.snapshot(
             user,
             filter,
-            quotes,
+            rows,
             ActivityView { server: &self.server, messages: &self.previews, parents: &self.parents, calls: &self.calls, guests: &self.guests },
             |room, target| self.has_saved(user, room, target),
         )

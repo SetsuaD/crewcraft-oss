@@ -1,0 +1,37 @@
+{
+  "id": "T543-files-between",
+  "title": "Files between messages and libraries",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t543_files_between_app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/library_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/forward.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/library_page.rs",
+    "crates/proto/src/library.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/library.rs",
+    "crates/server-core/tests/t543_take_file.rs",
+    "crates/ui-model/src/library.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t543_files_between.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t543_files_between",
+  "depends_on": [
+    "T542-library-window",
+    "T440-forward"
+  ],
+  "spec": "A file of a message is kept in a library: the options of the message have a button for each file, which asks for the room, that of the message first; its library opens, and the person puts a copy down in the folder they choose. A person's own files are one of the libraries. A document of a library goes to another library the same way, and into a message: the person chooses the room, and a copy is attached to their next message there. For that the server makes a copy of any file the person can read in a message or a library, as an upload of theirs to a room they are in: it has the name they give, counts for their storage, and is dropped when no message takes it. A message takes ten files at most; what cannot be attached says why. Nothing is offered on a server without libraries, or for a file whose bytes an import did not have. The command line has library keep and library send, for this room or another.",
+  "status": "done",
+  "context": [
+    "docs/FILES.md",
+    "crates/desktop-ui/src/forward.rs",
+    "crates/server-core/src/library.rs"
+  ]
+}

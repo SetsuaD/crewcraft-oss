@@ -1,0 +1,32 @@
+{
+  "id": "T636-mail-into-a-room",
+  "title": "Send an email into a room",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/mail_text.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_desk.rs",
+    "apps/crewcraft/src/service_mail.rs",
+    "apps/crewcraft/src/service_webhook.rs",
+    "docs/CRAFT-LIBS.md",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t636_service_mail.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t636_service_mail",
+  "depends_on": [
+    "T635-service-files",
+    "T564-webhooks"
+  ],
+  "spec": "REQUIREMENTS 2.18: what comes in from outside the chat could only be an HTTP request. `crewcraft service mail <store-folder> add <name> <room> --from <address>|@<domain>...` gives a room an email address, `list` and `remove` manage them, and `listen <address:port> [--from-server <number>]...` takes the mail from the mail server in front of it (RFC 5321) and posts it as the service. The chat server is not changed. Only this computer and the servers named may connect; only mail for an address that was made and from a sender named for it is taken, by the one address in its From header, which the mail server in front must have checked. The message is the subject, the sender and the mail's words, plain or from HTML; what is too long goes along whole as a file; at most 10 files go along and the message says how many did not. A mail is answered with 250 only once it is posted, with 451 when it cannot be now, and is there once by its Message-ID. A mail ends only at a dot between two CR LF. Parts, size, commands, connections and time have limits. The part of `service webhook` that listens moved to `service_desk.rs`, which both use.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "docs/CRAFT-LIBS.md"
+  ]
+}

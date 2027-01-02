@@ -10,6 +10,9 @@
 //! listen = "0.0.0.0:3478"             # the UDP socket
 //! public-address = "203.0.113.10:3478" # the ICE candidate participants reach; optional when `listen` is a
 //!                                      # specific address, which is then used
+//! tcp-listen = "0.0.0.0:3478"         # optional: a TCP socket for people whose network lets no UDP through (T363d)
+//! tcp-public-address = "203.0.113.10:443" # optional: where they reach it; the IP of public-address and the port of
+//!                                      # tcp-listen, when it is not set
 //! chat-server-key = "chat-server.key" # a file next to media.toml: the chat server's Ed25519 media key, 64 hex
 //!                                      # characters; owner-only, like the server's other keys
 //! max-call-size = 64                  # optional, 1 to MAX_CALL_SIZE (the default)
@@ -43,6 +46,10 @@ pub struct Settings {
     pub listen: SocketAddr,
     /// `None`: the address the socket is bound to (only allowed when `listen` names a specific address).
     pub public_address: Option<SocketAddr>,
+    /// Where media is also taken over TCP, if at all.
+    pub tcp_listen: Option<SocketAddr>,
+    /// `None`: the address of `public_address`, or of the socket, with the port of the socket.
+    pub tcp_public_address: Option<SocketAddr>,
     /// The key file's name, in the same directory as `media.toml`.
     pub chat_server_key: String,
     pub max_call_size: usize,
@@ -81,6 +88,16 @@ fn file_name(section: &toml::Section, section_name: &str, key: &str) -> Result<S
     if plain { Ok(name.to_owned()) } else { Err(bad(line, key, "a plain file name next to media.toml")) }
 }
 
+/// An address participants reach, if `key` names one.
+fn reached(media: &toml::Section, key: &str) -> Result<Option<SocketAddr>, toml::Error> {
+    let Some((text, line)) = media.opt_str(key)? else { return Ok(None) };
+    let public = address(text, line, key)?;
+    if public.ip().is_unspecified() || public.port() == 0 {
+        return Err(bad(line, key, "a specific address and port participants can reach"));
+    }
+    Ok(Some(public))
+}
+
 fn address(text: &str, line: usize, key: &str) -> Result<SocketAddr, toml::Error> {
     text.parse().map_err(|_| bad(line, key, "an IP address and port, such as \"203.0.113.10:3478\""))
 }
@@ -90,7 +107,8 @@ pub fn parse(text: &str) -> Result<Settings, toml::Error> {
     let doc = toml::parse(text, MAX_FILE_BYTES)?;
     doc.check_sections(&["media", "control"], &[])?;
     let media = doc.require("media")?;
-    media.check_keys("media", &["server-name", "listen", "public-address", "chat-server-key", "max-call-size"])?;
+    media
+        .check_keys("media", &["server-name", "listen", "public-address", "tcp-listen", "tcp-public-address", "chat-server-key", "max-call-size"])?;
 
     let (server_name, line) = media.req_str("media", "server-name")?;
     let plain_name = !server_name.is_empty()
@@ -102,18 +120,19 @@ pub fn parse(text: &str) -> Result<Settings, toml::Error> {
 
     let (text, listen_line) = media.req_str("media", "listen")?;
     let listen = address(text, listen_line, "listen")?;
-    let public_address = match media.opt_str("public-address")? {
-        None => None,
-        Some((text, line)) => {
-            let public = address(text, line, "public-address")?;
-            if public.ip().is_unspecified() || public.port() == 0 {
-                return Err(bad(line, "public-address", "a specific address and port participants can reach"));
-            }
-            Some(public)
-        }
-    };
+    let public_address = reached(media, "public-address")?;
     if public_address.is_none() && listen.ip().is_unspecified() {
         return Err(bad(listen_line, "listen", "a specific address, or set public-address (an unspecified address is no ICE candidate)"));
+    }
+
+    let tcp = media.opt_str("tcp-listen")?.map(|(text, line)| Ok((address(text, line, "tcp-listen")?, line))).transpose()?;
+    let tcp_public_address = reached(media, "tcp-public-address")?;
+    match tcp {
+        None if tcp_public_address.is_some() => return Err(bad(listen_line, "tcp-public-address", "only with tcp-listen")),
+        Some((tcp, line)) if tcp.ip().is_unspecified() && tcp_public_address.is_none() && public_address.is_none() => {
+            return Err(bad(line, "tcp-listen", "a specific address, or set tcp-public-address"));
+        }
+        _ => {}
     }
 
     let key_file = file_name(media, "media", "chat-server-key")?;
@@ -140,7 +159,16 @@ pub fn parse(text: &str) -> Result<Settings, toml::Error> {
         }
     };
 
-    Ok(Settings { server_name: server_name.to_owned(), listen, public_address, chat_server_key: key_file, max_call_size, control })
+    Ok(Settings {
+        server_name: server_name.to_owned(),
+        listen,
+        public_address,
+        tcp_listen: tcp.map(|(tcp, _)| tcp),
+        tcp_public_address,
+        chat_server_key: key_file,
+        max_call_size,
+        control,
+    })
 }
 
 /// The chat server's media key from a key file's text: 64 hexadecimal characters, then at most one line ending.

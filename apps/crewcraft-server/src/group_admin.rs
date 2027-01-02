@@ -2,8 +2,9 @@
 //! them are `room_admin::List`.
 //!
 //! Owns: these operations on open stores, their lines in the audit log, and the sentence an operator reads when one is
-//! refused; and that no group takes a name that already mentions somebody. Called by: the commands in `main` when no server
-//! runs, and by `control` for a running server, so both answer alike. Does not own: the other rules (`people_groups`).
+//! refused; and that no group takes a name that already mentions somebody (`named_like`). Called by: the commands in `main`
+//! when no server runs, and by `control` for a running server, so both answer alike. An administrator who changes a group in
+//! the app is in `administration`. Does not own: the other rules (`people_groups`).
 //!
 //! Each change leaves one line in the audit log, a refusal or a change that was made before none:
 //! - `group.add <group> <person>`
@@ -16,6 +17,13 @@ use crewcraft_server_core::people_groups::GroupError;
 
 use crate::service_admin::Record;
 
+/// Whoever a message mentions with `name`, which no new group can take then.
+pub(crate) fn named_like<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, name: &str) -> Option<String> {
+    let taken = |person: &&str| person.split_once('@').is_some_and(|(local, _)| local.eq_ignore_ascii_case(name));
+    let is_new = !rooms.server().groups().contains_key(name);
+    accounts.emails().chain(accounts.expected()).find(|person| is_new && taken(person)).map(str::to_owned)
+}
+
 /// Put `person` in the group `name`, or with `on` off take them out. `Ok(false)` when it was so already.
 pub fn change<L: AppendLog>(
     accounts: &AccountStore<L>,
@@ -26,11 +34,7 @@ pub fn change<L: AppendLog>(
     on: bool,
 ) -> Result<bool, String> {
     let name = &name.to_lowercase();
-    let taken = |person: &&str| person.split_once('@').is_some_and(|(local, _)| local.eq_ignore_ascii_case(name));
-    if on
-        && !rooms.server().groups().contains_key(name)
-        && let Some(person) = accounts.emails().chain(accounts.expected()).find(taken)
-    {
+    if on && let Some(person) = named_like(accounts, rooms, name) {
         return Err(format!("@{name} mentions {person}; a group needs another name"));
     }
     let changed = if on {

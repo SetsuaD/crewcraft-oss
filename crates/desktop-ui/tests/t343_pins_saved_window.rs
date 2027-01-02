@@ -94,10 +94,10 @@ fn a_saved_message_can_be_removed_or_opened_in_its_room() {
     h.state_mut().take_actions();
     h.state_mut().apply(Update::SavedMessages { messages: vec![saved("<p>Saved current text</p>", false)] });
     h.run();
-    h.get_by_label("Remove from saved").click();
+    h.get_by_label_contains("Remove from saved").click();
     h.run();
     assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::SaveMessage { room: ROOM.into(), target: 5, on: false })]);
-    h.get_by_label("Open message").click();
+    h.get_by_label_contains("Open message").click();
     h.run();
     assert!(!h.state().saved_open());
     assert_eq!(h.state().focus(), Some((ROOM, 5)));
@@ -130,7 +130,7 @@ fn file_only_saved_and_pinned_messages_stay_actionable() {
     h.state_mut().apply(Update::SavedMessages { messages: vec![saved("", false)] });
     h.run();
     h.get_by_label("Message with attachments");
-    h.get_by_label("Remove from saved").click();
+    h.get_by_label_contains("Remove from saved").click();
     h.run();
     assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::SaveMessage { room: ROOM.into(), target: 5, on: false })]);
 }

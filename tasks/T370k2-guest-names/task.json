@@ -1,0 +1,42 @@
+{
+  "id": "T370k2-guest-names",
+  "title": "Name the guests in a call to the colleagues in it",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft-server/tests/t370k_guest_call.rs",
+    "apps/crewcraft-server/tests/t531_meeting_commands.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/inbox.rs",
+    "crates/client-core/src/room_view.rs",
+    "crates/desktop-ui/src/call_acts.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/call_window.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/room_gone.rs",
+    "crates/desktop-ui/src/share.rs",
+    "crates/proto/src/guest.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/push.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/guest_calls.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/server-core/tests/t370k2_guest_names.rs",
+    "docs/MEETINGS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t370k2_guest_names_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t370k2_guest_names_window",
+  "depends_on": [
+    "T370k-guest-call"
+  ],
+  "spec": "Tell the colleagues in a guest meeting's call who the guests in it are, as docs/MEETINGS.md 'Guests in the call' says. Push::CallGuests (tag 92) follows CallState for an app that agreed to more::CALL_GUESTS and holds everybody who is in the call now, also nobody. The window and the command line count guests and call them by the name they gave after the word 'Guest', wherever they name a person of the call, and never show their number. A guest is not offered for the spotlight. The server's part is tested in crates/server-core/tests/t370k2_guest_names.rs, the way through a running server in apps/crewcraft-server/tests/t531_meeting_commands.rs.",
+  "status": "done",
+  "context": [
+    "docs/MEETINGS.md",
+    "docs/CALLS.md"
+  ]
+}

@@ -11,7 +11,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{Button, Context, Id, Key, KeyboardShortcut, Modifiers, ScrollArea, Ui};
 
-use crate::markup::{FENCE, is_fence, list_mark};
+use crate::markup::{ANNOUNCEMENT, FENCE, Kind, TITLE, is_fence, list_mark, title_mark};
 use crate::mentions::Field;
 use crate::{Window, go_to};
 
@@ -23,6 +23,8 @@ pub enum How {
     Struck,
     Code,
     Link,
+    Title,
+    Announcement,
     Bullets,
     Numbers,
     Quote,
@@ -30,8 +32,19 @@ pub enum How {
 }
 
 impl How {
-    pub const ALL: [Self; 9] =
-        [Self::Bold, Self::Italic, Self::Struck, Self::Code, Self::Link, Self::Bullets, Self::Numbers, Self::Quote, Self::CodeBlock];
+    pub const ALL: [Self; 11] = [
+        Self::Bold,
+        Self::Italic,
+        Self::Struck,
+        Self::Code,
+        Self::Link,
+        Self::Title,
+        Self::Announcement,
+        Self::Bullets,
+        Self::Numbers,
+        Self::Quote,
+        Self::CodeBlock,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -40,6 +53,8 @@ impl How {
             Self::Struck => "Strikethrough",
             Self::Code => "Code",
             Self::Link => "Link",
+            Self::Title => "Title",
+            Self::Announcement => "Announcement",
             Self::Bullets => "Bulleted list",
             Self::Numbers => "Numbered list",
             Self::Quote => "Quote",
@@ -72,7 +87,7 @@ pub fn change(text: &mut String, selected: Range<usize>, how: How) -> Range<usiz
         How::Struck => words(text, selected, "~~"),
         How::Code => words(text, selected, "`"),
         How::Link => link(text, selected),
-        How::Bullets | How::Numbers | How::Quote => lines(text, selected, how),
+        How::Title | How::Announcement | How::Bullets | How::Numbers | How::Quote => lines(text, selected, how),
         How::CodeBlock => code_block(text, selected),
     }
 }
@@ -104,7 +119,7 @@ fn parts(text: &str, selected: &Range<usize>) -> Vec<Range<usize>> {
 
 /// The bytes before the words of a line.
 fn line_mark(line: &str) -> usize {
-    if line.starts_with("> ") { 2 } else { list_mark(line).map_or(0, |mark| mark.end) }
+    if line.starts_with("> ") { 2 } else { title_mark(line).map(|(_, end)| end).or_else(|| list_mark(line).map(|mark| mark.end)).unwrap_or(0) }
 }
 
 /// Whether `mark` at the byte `at` can begin or end something: `_` in a name and `*` between numbers do not.
@@ -314,6 +329,8 @@ fn lines(text: &mut String, selected: Range<usize>, how: How) -> Range<usize> {
     let counts = |line: &str| only || how == How::Quote || !line.trim().is_empty();
     let has = |line: &str| match how {
         How::Quote => line.starts_with('>'),
+        How::Title => title_mark(line).is_some_and(|(kind, _)| kind == Kind::Title),
+        How::Announcement => title_mark(line).is_some_and(|(kind, _)| kind == Kind::Announcement),
         _ => list_mark(line).is_some_and(|mark| line[mark].starts_with(['-', '*']) == (how == How::Bullets)),
     };
     let take_off = was.iter().filter(|line| counts(line)).all(|line| has(line));
@@ -324,6 +341,16 @@ fn lines(text: &mut String, selected: Range<usize>, how: How) -> Range<usize> {
             if !counts(line) {
                 return (*line).to_owned();
             }
+            if matches!(how, How::Title | How::Announcement) {
+                // A title is nothing else: not an item, a quote or the other kind.
+                let mark = match how {
+                    _ if take_off => "",
+                    How::Announcement => ANNOUNCEMENT,
+                    _ => TITLE,
+                };
+                return format!("{mark}{}", &line[line_mark(line)..]);
+            }
+            let line = &title_mark(line).map_or(*line, |(_, end)| &line[end..]);
             if how == How::Quote {
                 let words = line.strip_prefix('>').map(|words| words.strip_prefix(' ').unwrap_or(words));
                 return if take_off { words.unwrap_or(line).to_owned() } else { words.map_or_else(|| format!("> {line}"), |_| (*line).to_owned()) };
@@ -387,9 +414,16 @@ pub(crate) struct FormatBar {
     kept: Option<(String, Range<usize>)>,
     /// The button that was pressed. It is done in the next frame, where the key that pressed it cannot reach the box.
     next: Option<How>,
+    /// Words to write into the box, once no dialog is over it: until then it cannot have the focus.
+    words: Option<String>,
 }
 
 impl FormatBar {
+    /// Write `words` into the message box, where its cursor was or over what was selected.
+    pub(crate) fn put(&mut self, words: String) {
+        self.words = Some(words);
+    }
+
     /// The button that shows and hides the others.
     pub(crate) fn button_ui(&mut self, ui: &mut Ui) {
         let button = ui.add(Button::selectable(self.open, "Format").frame_when_inactive(true));
@@ -413,6 +447,14 @@ fn selection(ctx: &Context, id: Id, text: &str) -> Range<usize> {
 }
 
 impl Window {
+    /// Forget where the text cursor of the box `id` was, if a message was just put into it: without a place it is at the
+    /// end. Call before the box is drawn.
+    pub(crate) fn cursor_to_end(&mut self, ctx: &Context, field: Field, id: Id) {
+        if self.write_after.take_if(|at| *at == field).is_some() {
+            TextEditState::default().store(ctx, id);
+        }
+    }
+
     /// Remember what is selected in the message box, `id`. Call after it is drawn.
     pub(crate) fn keep_selection(&mut self, ctx: &Context, id: Id) {
         if ctx.memory(|memory| memory.has_focus(id)) {
@@ -422,10 +464,15 @@ impl Window {
 
     /// Format what is selected in the box `id`, which has the focus afterwards.
     fn format(&mut self, ctx: &Context, field: Field, id: Id, how: How) {
+        self.change_text(ctx, field, id, |text, selected| change(text, selected, how));
+    }
+
+    /// Have `change` change the text of the box `id` and say what is selected then. The box has the focus afterwards.
+    fn change_text(&mut self, ctx: &Context, field: Field, id: Id, change: impl FnOnce(&mut String, Range<usize>) -> Range<usize>) {
         let kept = self.format_bar.kept.take().filter(|(text, _)| field == Field::Composer && *text == self.draft);
         let text = self.mention_text(field);
         let selected = kept.map_or_else(|| selection(ctx, id, text), |(_, selected)| selected);
-        let now = change(text, selected, how);
+        let now = change(text, selected);
         let character = |byte: usize| CCursor::new(text.get(..byte).unwrap_or(text).chars().count());
         let mut state = TextEditState::load(ctx, id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::two(character(now.start), character(now.end))));
@@ -449,6 +496,16 @@ impl Window {
     pub(crate) fn format_ui(&mut self, ui: &mut Ui, id: Id, phone: bool) {
         if let Some(how) = self.format_bar.next.take() {
             self.format(&ui.ctx().clone(), Field::Composer, id, how);
+        }
+        let covered = ui.memory(|memory| memory.top_modal_layer().is_some());
+        if covered && self.format_bar.words.is_some() {
+            ui.ctx().request_repaint();
+        } else if let Some(words) = self.format_bar.words.take() {
+            self.change_text(&ui.ctx().clone(), Field::Composer, id, |text, selected| {
+                text.replace_range(selected.clone(), &words);
+                let end = selected.start + words.len();
+                end..end
+            });
         }
         if !self.format_bar.open {
             return;

@@ -1,0 +1,41 @@
+{
+  "id": "T546-search-libraries",
+  "title": "Find a document in any library",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t546_search_libraries_app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/library_commands.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/files_page.rs",
+    "crates/desktop-ui/src/library_page.rs",
+    "crates/proto/src/file_pages.rs",
+    "crates/proto/src/library.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/file_pages.rs",
+    "crates/server-core/src/library.rs",
+    "crates/server-core/tests/t546_find_documents.rs",
+    "crates/ui-model/src/library.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t546_search_libraries.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t546_search_libraries",
+  "depends_on": [
+    "T543-files-between",
+    "T493-file-pages"
+  ],
+  "spec": "The Files area lists the files of messages or, on a server with libraries, the documents in the libraries of all rooms the person is in now; which of the two is a choice in its header, and the words, the kind and the one room chosen go along from one to the other. The document whose last version is the newest comes first, 50 at a time. The words are looked for in a document's name, the names of the folders it is in, what its room is called for the person and who made its last version, whatever the case. What is in the bin, or in a folder that is, is not found, and neither is anything in a room the person is not in. Of each document the page says its library, its folders, its version, by whom and when; it can be saved, and shown in its folder, with the focus on it. The command line has library find, for all rooms or this one.",
+  "status": "done",
+  "context": [
+    "docs/FILES.md",
+    "crates/desktop-ui/src/files_page.rs",
+    "crates/server-core/src/library.rs"
+  ]
+}

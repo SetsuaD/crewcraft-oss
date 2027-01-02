@@ -183,23 +183,40 @@ fn issue<L: AppendLog>(
     }
     let expires_ms = now_ms.checked_add(ttl).ok_or(AdminError::BadTtl)?;
 
+    issue_code(accounts, email.clone(), expires_ms, display, |accounts, bootstrap_pub| {
+        accounts.issue_invite(Invite { email, bootstrap_pub, expires_ms }, now_ms)
+    })
+}
+
+/// Make a fresh code for `who`, have `keep` record its public key, then show the code through `display`.
+pub(crate) fn issue_code<L: AppendLog>(
+    accounts: &mut AccountStore<L>,
+    who: String,
+    expires_ms: u64,
+    display: &mut dyn ProtectedDisplay,
+    keep: impl FnOnce(&mut AccountStore<L>, [u8; 32]) -> Result<(), StoreError>,
+) -> Result<InviteReceipt, AdminError> {
     let mut secret = [0u8; 20];
     OsRng.try_fill_bytes(&mut secret).map_err(|_| AdminError::Random)?;
     let code = EnrollmentCode::from_bytes(secret);
     let bootstrap_pub = code.bootstrap_public_key();
 
     // Persist first. If the store refuses, the code is dropped here and never shown.
-    accounts.issue_invite(Invite { email: email.clone(), bootstrap_pub, expires_ms }, now_ms).map_err(AdminError::Store)?;
+    keep(accounts, bootstrap_pub).map_err(AdminError::Store)?;
 
     let text = code.to_display();
-    let shown = display.show(&IssuedCode { email: &email, code: &text, expires_ms });
+    let shown = display.show(&IssuedCode { email: &who, code: &text, expires_ms });
     drop(text);
     if shown.is_err() {
-        // Nobody saw the code: take the invitation back so no usable, unseen code is left behind.
-        let withdrawn = matches!(accounts.revoke_invite(&bootstrap_pub), Ok(true));
-        return Err(AdminError::DisplayFailed { withdrawn });
+        // Nobody saw the code: take it back so no usable, unseen code is left behind.
+        return Err(AdminError::DisplayFailed { withdrawn: withdraw(accounts, &bootstrap_pub) });
     }
-    Ok(InviteReceipt { email, bootstrap_pub, expires_ms })
+    Ok(InviteReceipt { email: who, bootstrap_pub, expires_ms })
+}
+
+/// Take back the invitation, or the joining link, with this key; whether it no longer works.
+pub fn withdraw<L: AppendLog>(accounts: &mut AccountStore<L>, bootstrap_pub: &[u8; 32]) -> bool {
+    if accounts.joins(bootstrap_pub, 0) { accounts.set_joining(None).is_ok() } else { matches!(accounts.revoke_invite(bootstrap_pub), Ok(true)) }
 }
 
 fn hex(bytes: &[u8]) -> String {

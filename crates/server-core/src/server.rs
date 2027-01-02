@@ -10,6 +10,7 @@ use crate::room::Role;
 use crate::room::RoomError;
 use crate::room_name::{self, NameError};
 use crate::room_service::{RoomService, ServiceError};
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::room_settings::RoomSetting;
 
 /// Events each room's log keeps.
@@ -59,6 +60,14 @@ pub struct Server {
     pub(crate) sections: HashMap<String, (u64, Vec<crewcraft_proto::sections::Section>)>,
     /// What each person shows of themself (task T481, `status`).
     pub(crate) statuses: crate::status::Statuses,
+    /// What is known of each person (task T560, `directory`).
+    pub(crate) cards: crate::directory::Cards,
+    /// Whose profile picture is which (task T561, `pictures`).
+    pub(crate) pictures: crate::pictures::Pictures,
+    /// The server's stickers (task T641).
+    pub(crate) stickers: crate::stickers::Stickers,
+    /// The tabs of every room (task T645).
+    pub(crate) tabs: crate::tabs::Tabs,
     /// Who writes a message now, and where (task T483, `writing`).
     pub(crate) writers: crate::writing::Writers,
     /// Who shows nobody what they read (task T485, `receipts`).
@@ -71,6 +80,19 @@ pub struct Server {
     pub(crate) reports: crate::reports::Open,
     /// The named groups of people (task T520). Every room has the same, to know whom a message there mentions.
     groups: std::sync::Arc<crewcraft_proto::mention::Groups>,
+    /// Which rooms are channels of which team (task T533, `teams`).
+    pub(crate) teams: crate::teams::Teams,
+}
+
+impl Server {
+    /// Whether `other` has the same rooms with the same events, reports and waiting messages (task T578).
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.rooms == other.rooms
+            && self.room_names == other.room_names
+            && self.room_topics == other.room_topics
+            && self.reports == other.reports
+            && self.later.says_the_same(&other.later)
+    }
 }
 
 impl Default for Server {
@@ -93,12 +115,17 @@ impl Server {
             room_topics: HashMap::new(),
             sections: HashMap::new(),
             statuses: Default::default(),
+            cards: Default::default(),
+            pictures: Default::default(),
+            stickers: Default::default(),
+            tabs: Default::default(),
             writers: Default::default(),
             receipts_off: Default::default(),
             reports: Default::default(),
             later: Default::default(),
             polls: Default::default(),
             groups: Default::default(),
+            teams: Default::default(),
         }
     }
 
@@ -108,23 +135,14 @@ impl Server {
     /// 48 characters). Returns the slug.
     pub fn create_room(&mut self, owner: &str, name: &str) -> Result<String, ServerError> {
         let cleaned = room_name::validate(name).map_err(ServerError::BadName)?;
-        let base_slug = room_name::slug(&cleaned);
-
-        let slug = if !self.rooms.contains_key(&base_slug) {
-            base_slug
-        } else {
-            let mut i = 2u32;
-            loop {
-                let candidate = format!("{}-{}", base_slug, i);
-                if !self.rooms.contains_key(&candidate) {
-                    break candidate;
-                }
-                i += 1;
-            }
-        };
-
+        let slug = self.free_slug(&room_name::slug(&cleaned));
         self.insert_room(&slug, owner, cleaned);
         Ok(slug)
+    }
+
+    /// `base`, or the first of `base-2`, `base-3` and so on that no room has.
+    pub(crate) fn free_slug(&self, base: &str) -> String {
+        room_name::first_free(base, |slug| self.rooms.contains_key(slug))
     }
 
     /// `create_room` with the slug given, which must be free (`NoSuchRoom` otherwise; task T318).
@@ -217,16 +235,16 @@ impl Server {
     }
 
     /// `RoomService::import_react` in the room (task T350g).
-    pub(crate) fn import_react(&mut self, slug: &str, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServerError> {
+    pub(crate) fn import_react(&mut self, slug: &str, person: &str, target: u64, reaction: Reaction, on: bool) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         service.import_react(person, target, reaction, on).map_err(ServerError::Service)
     }
 
-    /// The room with this slug, for reads (`sync`, `unread`, `head`); `NoSuchRoom` if none.
     pub fn room_count(&self) -> usize {
         self.rooms.len()
     }
 
+    /// The room with this slug, for reads (`sync`, `unread`, `head`); `NoSuchRoom` if none.
     pub fn room(&self, slug: &str) -> Result<&RoomService, ServerError> {
         self.rooms.get(slug).ok_or(ServerError::NoSuchRoom)
     }
@@ -253,7 +271,22 @@ impl Server {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         let cursor = service.add_member(actor, user, role).map_err(ServerError::Service)?;
         crate::members::put_back(&mut self.taken_out, slug, user);
+        crate::teams::follow(self, slug);
         Ok(cursor)
+    }
+
+    /// Give the room the `people` of its team (task T533).
+    pub(crate) fn copy_people(&mut self, slug: &str, people: &std::collections::BTreeMap<String, Role>) {
+        if let Some(room) = self.rooms.get_mut(slug) {
+            room.copy_people(people);
+        }
+    }
+
+    /// `RoomService::away_with_team` for the room (task T538), if there is one.
+    pub(crate) fn away_with_team(&mut self, slug: &str, away: bool) {
+        if let Some(room) = self.rooms.get_mut(slug) {
+            room.away_with_team(away);
+        }
     }
 
     /// `RoomService::change_member` in the room (task T319a). `NoSuchRoom` first. No rate limit: `take_token` is the
@@ -261,13 +294,15 @@ impl Server {
     pub(crate) fn change_member(
         &mut self,
         slug: &str,
-        actor: &str,
+        (actor, by): (&str, &str),
         person: &str,
         change: crewcraft_proto::members::MemberChange,
         text: &str,
     ) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.change_member(actor, person, change, text).map_err(ServerError::Service)
+        let cursor = service.change_member(actor, by, person, change, text).map_err(ServerError::Service)?;
+        crate::teams::follow(self, slug);
+        Ok(cursor)
     }
 
     /// Append a line by `actor` to the room `slug`, whose words are `text`, and return its cursor (task T622a).
@@ -319,7 +354,9 @@ impl Server {
     /// `RoomService::remove_member` in the room. `NoSuchRoom` first. No rate limit.
     pub fn remove_member(&mut self, slug: &str, actor: &str, user: &str) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.remove_member(actor, user).map_err(ServerError::Service)
+        let cursor = service.remove_member(actor, user).map_err(ServerError::Service)?;
+        crate::teams::follow(self, slug);
+        Ok(cursor)
     }
 
     /// Whether `author` has a post left in their rate limit at `now_ms`. Takes nothing from it.
@@ -412,7 +449,7 @@ impl Server {
 
     /// `RoomService::delete` in the room. `NoSuchRoom` first. No rate limit.
     /// `RoomService::react` in the room (task T341a), rate limited as `edit` is. `NoSuchRoom` first.
-    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: u8, on: bool, now_ms: u64) -> Result<u64, ServerError> {
+    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: Reaction, on: bool, now_ms: u64) -> Result<u64, ServerError> {
         self.require_member(slug, actor)?;
         if !self.limiter.check(&actor.to_string(), now_ms) {
             return Err(ServerError::RateLimited);
@@ -427,7 +464,7 @@ impl Server {
         slug: &str,
         actor: &str,
         target: Option<u64>,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
         now_ms: u64,
     ) -> Result<u64, ServerError> {
@@ -452,6 +489,11 @@ impl Server {
     /// A moderator deletes a message somebody reported (task T486). They need not be in the room.
     pub(crate) fn delete_reported(&mut self, slug: &str, moderator: &str, target: u64) -> Result<u64, ServerError> {
         self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.delete_reported(moderator, target).map_err(ServerError::Service)
+    }
+
+    /// `RoomService::take_out` in the room (task T577).
+    pub(crate) fn take_out(&mut self, slug: &str, targets: &[u64], told: usize) -> Result<u64, ServerError> {
+        Ok(self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.take_out(targets, told))
     }
 
     /// Change the room's pin, with the same membership and rate limit as an edit (task T343).

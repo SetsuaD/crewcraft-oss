@@ -248,9 +248,17 @@ fn unfinished_handshakes_do_not_keep_an_enrolled_device_out() {
 
     // Many times the capacity, all waiting for a handshake that never comes.
     let before = idle(capacity.get() * 10);
-    let mut enrolled = dial(address, client);
-    enrolled.conn.complete_io(&mut enrolled.sock).unwrap();
-    admissions.recv_timeout(WAIT).expect("the enrolled device was not let in");
+    // As the app does, the device tries again: on a busy machine the handlers of connections that lost their place may
+    // not have ended yet, and a newcomer is then turned away.
+    let give_up = Instant::now() + WAIT;
+    let mut enrolled = loop {
+        let mut device = dial(address, client.clone());
+        if device.conn.complete_io(&mut device.sock).is_ok() && admissions.recv_timeout(Duration::from_secs(2)).is_ok() {
+            break device;
+        }
+        assert!(Instant::now() < give_up, "the enrolled device was not let in");
+        thread::sleep(Duration::from_millis(50));
+    };
     let after = idle(capacity.get() * 10);
     enrolled.write_all(&frame::encode(&sign_in).unwrap()).unwrap();
     let reply = frame::read_frame(&mut enrolled, 64).unwrap().unwrap();

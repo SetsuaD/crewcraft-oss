@@ -1,0 +1,48 @@
+{
+  "id": "T649-call-on-hold",
+  "title": "Put a call on hold",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-media-server/tests/t649_hold_call.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/call_acts.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_window.rs",
+    "crates/desktop-ui/src/calls_page.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/held_calls.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/ring.rs",
+    "crates/desktop-ui/tests/t649_hold_window.rs",
+    "crates/proto/src/call_acts.rs",
+    "crates/proto/src/more.rs",
+    "crates/server-core/src/call_acts.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t649_hold.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t649_hold",
+  "depends_on": [
+    "T476-calls-ring",
+    "T510-call-hands",
+    "T562-call-window",
+    "T565-call-roles"
+  ],
+  "spec": "A person puts the call they are in on hold (REQUIREMENTS 2.5, docs/CALLS.md): they stay in it with heartbeats and keys, their app closes its sound and pictures, the media server drops them, and the others are told. They may be in another call meanwhile, have several on hold, and resume each by joining it again, which puts the call they are in on hold; or leave it. Act 12 of request 96 and frame 203, only with more::CALL_HOLD; kept in memory and said again by the app after a restart of the server. Going on with the call on another device ends the hold on the first. In the app: Hold in the call bar and the call's window, a bar for each call on hold with Resume and Leave, Hold and join for a call that rings. The command line has hold and resume.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "docs/REQUIREMENTS.md"
+  ]
+}

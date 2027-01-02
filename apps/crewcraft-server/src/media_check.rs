@@ -83,7 +83,7 @@ fn closed(error: &io::Error) -> bool {
 
 /// How soon a certificate ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expiring {
+pub(crate) enum Expiring {
     Ended,
     /// In this many hours.
     Within(i64),
@@ -100,7 +100,7 @@ impl std::fmt::Display for Expiring {
 }
 
 /// Whether `certificate` has ended or ends soon. One that cannot be read never got through a handshake.
-fn expiring(certificate: &CertificateDer<'_>, now_ms: u64) -> Option<Expiring> {
+pub(crate) fn expiring(certificate: &CertificateDer<'_>, now_ms: u64) -> Option<Expiring> {
     let (_, certificate) = parse_x509_certificate(certificate).ok()?;
     let (from, until) = (certificate.validity().not_before.timestamp(), certificate.validity().not_after.timestamp());
     let left = until.saturating_sub(i64::try_from(now_ms / 1000).ok()?);

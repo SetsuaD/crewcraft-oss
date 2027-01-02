@@ -19,6 +19,8 @@ const MIN_WAITING: usize = 16;
 pub struct Listener {
     socket: TcpListener,
     capacity: NonZeroUsize,
+    /// How much of the capacity one address may have.
+    share: usize,
 }
 
 impl Listener {
@@ -36,7 +38,13 @@ impl Listener {
     pub fn bind_network(address: SocketAddr, capacity: NonZeroUsize) -> io::Result<Self> {
         let socket = TcpListener::bind(address)?;
         socket.set_nonblocking(true)?;
-        Ok(Self { socket, capacity })
+        Ok(Self { socket, capacity, share: capacity.get() })
+    }
+
+    /// Let one address have at most `share` of the capacity.
+    pub fn with_share(mut self, share: NonZeroUsize) -> Self {
+        self.share = share.get();
+        self
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -91,7 +99,7 @@ impl Listener {
     where
         F: Fn(TcpStream, &mut Place) + Send + Sync + 'static,
     {
-        let places = Places::new(self.capacity.get(), self.capacity.get().max(MIN_WAITING));
+        let places = Places::shared(self.capacity.get(), self.share, self.capacity.get().max(MIN_WAITING));
         while !shutdown.load(Ordering::Acquire) {
             match self.socket.accept() {
                 Ok((peer, _)) => {

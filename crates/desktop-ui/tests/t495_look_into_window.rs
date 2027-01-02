@@ -7,6 +7,7 @@ use crewcraft_client_core::reports::Reports;
 use crewcraft_desktop_ui::{Action, Update, Window, fonts};
 use crewcraft_proto::members::{Changes, MemberRole, Members};
 use crewcraft_ui_model::Command;
+use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -85,7 +86,9 @@ fn a_room_is_found_and_read() {
         assert!(h.get_by_label("Words 59").accesskit_node().is_focused(), "it starts at the newest");
         h.run_steps(20);
         let inside = |h: &Harnessed, label: &str| {
-            let (top, bottom) = (h.get_by_label(DIRECT).rect().bottom(), h.get_by_label("Done").rect().top());
+            // The dialog has the name of its heading.
+            let heading = h.get_all_by_role(Role::Label).find(|node| node.accesskit_node().value().as_deref() == Some(DIRECT)).unwrap();
+            let (top, bottom) = (heading.rect().bottom(), h.get_by_label("Done").rect().top());
             let text = h.get_by_label(label).rect();
             top <= text.top() && text.bottom() <= bottom
         };
@@ -195,4 +198,23 @@ fn everybody_is_told_that_moderators_can_read() {
     };
     assert!(told(&[ANA, BO]));
     assert!(!told(&[ANA]), "nobody reads somebody's own notes");
+}
+
+/// T554: also of a service that can, where it can: never in a direct message.
+#[test]
+fn everybody_is_told_that_a_service_can_read() {
+    let mut h = window([1100.0, 800.0]);
+    h.state_mut().apply(Update::MembersOffered(true));
+    h.run();
+    press(&mut h, "Members");
+    let mut told = |looks: bool, changes: Changes| {
+        let people = [ANA, BO].iter().map(|person| ((*person).to_owned(), MemberRole::Owner)).collect();
+        h.state_mut().apply(Update::ServiceLooks(looks));
+        h.state_mut().apply(Update::Members { room: "general".into(), members: Members { mine: MemberRole::Owner, changes, more: false, people } });
+        h.run();
+        h.query_by_label_contains("A service of this server can also read this room").is_some()
+    };
+    assert!(told(true, Changes::Any));
+    assert!(!told(false, Changes::Any));
+    assert!(!told(true, Changes::Fixed), "a direct message");
 }

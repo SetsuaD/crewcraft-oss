@@ -14,7 +14,7 @@ use crewcraft_proto::guest::{GuestEntry, GuestLobby, GuestState};
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestDecision, GuestUpdate};
-use egui::accesskit::Live;
+use egui::accesskit::{Live, Role};
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -150,6 +150,48 @@ fn the_delete_confirmation_opens_on_keep_and_closing_it_brings_focus_back_to_del
     assert!(h.query_by_label("Delete this message?").is_none());
     assert_focused(&h, "Delete");
     assert!(h.state_mut().take_actions().is_empty(), "keeping the message sent something");
+}
+
+#[test]
+fn focus_stays_on_a_message_when_one_above_it_goes_away() {
+    let mut h = signed_in(&[ROOM]);
+    let all = [line(5, ME, "<p>first</p>"), line(6, ME, "<p>second</p>"), line(7, ME, "<p>third</p>")];
+    apply(&mut h, Update::Snapshot { room: ROOM.into(), shown: all.to_vec() });
+    h.get_by_label("second").focus();
+    settle(&mut h);
+    apply(&mut h, Update::Snapshot { room: ROOM.into(), shown: all[1..].to_vec() });
+    assert_focused(&h, "second");
+}
+
+#[test]
+fn a_deleted_message_leaves_focus_on_the_one_beside_it() {
+    let mut h = signed_in(&[ROOM]);
+    let shown = [(5, "first"), (6, "a reply"), (7, "second"), (8, "third")];
+    let shown = shown.iter().map(|(cursor, text)| line(*cursor, ME, &format!("<p>{text}</p>"))).collect();
+    apply(&mut h, Update::Snapshot { room: ROOM.into(), shown });
+    // The reply is in the thread of the first, so not beside the second.
+    apply(&mut h, Update::Threads { room: ROOM.into(), parents: vec![(6, 5)] });
+    for (gone, beside, left) in [("second", "first", vec![5, 6, 8]), ("first", "third", vec![8])] {
+        h.get_by_label(gone).focus();
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, "Delete", 20);
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, "Delete", 20);
+        press(&mut h, Key::Enter);
+        assert!(matches!(h.state_mut().take_actions().as_slice(), [Action::Room(Command::Delete { .. })]));
+        assert_focused(&h, beside);
+        let lines = left.iter().map(|cursor| line(*cursor, ME, if *cursor == 8 { "<p>third</p>" } else { "<p>first</p>" }));
+        apply(&mut h, Update::Snapshot { room: ROOM.into(), shown: lines.collect() });
+        apply(&mut h, Update::Threads { room: ROOM.into(), parents: vec![(6, 5)] });
+        assert!(h.query_by_label(gone).is_none());
+        assert_focused(&h, beside);
+    }
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Delete", 20);
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Delete", 20);
+    press(&mut h, Key::Enter);
+    assert!(h.get_by_role(Role::MultilineTextInput).is_focused(), "with no message left, the box to write in");
 }
 
 #[test]

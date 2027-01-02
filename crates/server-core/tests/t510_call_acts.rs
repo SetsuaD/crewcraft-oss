@@ -6,6 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crewcraft_proto::call_acts::{CallAct, CallNow, decode_call_now};
+use crewcraft_proto::call_roles::CallRoles;
 use crewcraft_proto::frame::{Decoder, encode};
 use crewcraft_proto::more;
 use crewcraft_proto::request::{FEATURE_CALLS, FEATURE_MORE, Request, Response, decode_response, encode_request};
@@ -157,7 +158,7 @@ fn what_a_person_did_goes_with_them_and_with_the_call() {
     c.act(BO, CallAct::MuteOthers, later).unwrap();
     c.server.call_leave(&room, BO, call, later).unwrap();
     c.call = c.server.call_start(&room, BO, false, later).unwrap();
-    assert_eq!(c.now(BO, later), CallNow { leads: true, ..CallNow::default() });
+    assert_eq!(c.now(BO, later), CallNow { leads: true, roles: Some(CallRoles::default()), ..CallNow::default() });
 }
 
 #[test]

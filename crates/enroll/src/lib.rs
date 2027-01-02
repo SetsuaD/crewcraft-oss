@@ -13,6 +13,7 @@
 pub mod invitation;
 pub mod place_link;
 pub mod server_trust;
+pub mod share_link;
 
 pub use invitation::{InvitationLink, SignInWay};
 

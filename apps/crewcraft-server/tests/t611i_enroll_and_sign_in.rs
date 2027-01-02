@@ -37,6 +37,7 @@ use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server::server_name::ServerName;
 use crewcraft_server_core::invites::Invite;
+use crewcraft_server_core::joining::JoiningLink;
 use crewcraft_ui_model::Command;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
@@ -58,8 +59,8 @@ fn wall_ms() -> u64 {
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("crewcraft-t611i-e2e-{}-{}", std::process::id(), wall_ms()));
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("crewcraft-t611i-{label}-{}-{}", std::process::id(), wall_ms()));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -128,7 +129,7 @@ impl Provider for FakeProvider {
         }
         let now = wall_ms() / 1000;
         let claims = json!({
-            "iss": ISSUER, "aud": CLIENT, "sub": seen.person.0, "email": seen.person.1, "exp": now + 600, "iat": now,
+            "iss": ISSUER, "aud": CLIENT, "sub": seen.person.0, "email": seen.person.1, "email_verified": true, "exp": now + 600, "iat": now,
             "amr": ["pwd", "mfa"], "nonce": seen.nonce,
         });
         let header = URL_SAFE_NO_PAD.encode(json!({"alg": "ES256", "kid": "k1"}).to_string());
@@ -229,9 +230,70 @@ fn failed_with(update: &Update, text: &str) -> bool {
     matches!(update, Update::Failed(shown) if shown.contains(text))
 }
 
+/// A provider that signs in this person, and what the browser and it see.
+fn provider_for(subject: &str, email: &str) -> (Arc<Mutex<Seen>>, Arc<ExternalSignIn>) {
+    let seen = Arc::new(Mutex::new(Seen { person: (subject.into(), email.into()), ..Seen::default() }));
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let provider = Arc::new(FakeProvider { pair, rng, seen: seen.clone() });
+    let external = Arc::new(ExternalSignIn::new(provider, None, true));
+    (seen, external)
+}
+
+/// The invitation's server and code, as the app would read them from the link.
+fn join_with(address: &str, root_der: &[u8], code: &EnrollmentCode) -> Join {
+    let (address, root, code) = (address.to_owned(), root_der.to_vec(), code.clone());
+    Box::new(move |_link: &str| {
+        let endpoint = ServerEndpoint::new(&address, SERVER_NAME, RootFingerprint::from_der(&root), &root).map_err(|error| format!("{error:?}"))?;
+        Ok((endpoint, code.clone()))
+    })
+}
+
+fn link() -> Zeroizing<String> {
+    Zeroizing::new("crewcraft://enroll (resolved by the test's join)".to_owned())
+}
+
+/// Task T637: one link, nobody invited by name, and the app as it is.
+#[test]
+fn whoever_the_provider_signs_in_joins_with_the_organizations_link() {
+    let scratch = Scratch::new("link");
+    let setup_time = wall_ms();
+    let mut state = LabInstallation::initialize(&scratch.0.join("server"), setup_time).unwrap();
+    let root_der = state.issuer.root_certificate().to_vec();
+    let code = EnrollmentCode::from_bytes([7; 20]);
+    let domains = vec!["example.org".to_owned()];
+    let joining = JoiningLink { bootstrap_pub: code.bootstrap_public_key(), domains, made_ms: setup_time, expires_ms: setup_time + 600_000 };
+    state.accounts.set_joining(Some(joining)).unwrap();
+    let (seen, external) = provider_for("sub-alice", ALICE);
+    let clock = Arc::new(AtomicU64::new(setup_time));
+    let running = start(state, &clock, vec![[51; 20], [53; 20], [55; 20]], external);
+    let address = running.address.to_string();
+    let app = |folder: &str| {
+        let join = join_with(&address, &root_der, &code);
+        let (mut app, _) = Controller::start_with_vault(Some(scratch.0.join(folder)), MemoryVault::new().opener(), join, no_wake(), quick());
+        app.set_browser(browser(&seen));
+        app
+    };
+
+    for (folder, subject, email) in [("alice", "sub-alice", ALICE), ("bob", "sub-bob", BOB)] {
+        seen.lock().unwrap().person = (subject.into(), email.into());
+        let mut app = app(folder);
+        assert!(app.act(Action::EnrollExternal { link: link() }).is_empty());
+        poll_until(&mut app, "enrollment", |update| matches!(update, Update::Enrolled { .. }));
+        assert!(app.act(Action::SignInExternal { email: email.into() }).is_empty());
+        poll_until(&mut app, "sign-in", |update| matches!(update, Update::SignedIn { .. }));
+    }
+    // Past the limit on how fast one address may enroll.
+    clock.fetch_add(10_000, Ordering::SeqCst);
+    let mut again = app("alice's phone");
+    assert!(again.act(Action::EnrollExternal { link: link() }).is_empty());
+    poll_until(&mut again, "how to add a device", |update| failed_with(update, "Add another device"));
+}
+
 #[test]
 fn a_person_enrolls_and_signs_in_through_the_provider_and_chats() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("invited");
     let setup_time = wall_ms();
     let server_dir = scratch.0.join("server");
     let mut state = LabInstallation::initialize(&server_dir, setup_time).unwrap();
@@ -245,24 +307,11 @@ fn a_person_enrolls_and_signs_in_through_the_provider_and_chats() {
     }
     let room = state.rooms.create_room(ALICE, "General").unwrap();
 
-    let seen = Arc::new(Mutex::new(Seen { person: ("sub-alice".into(), ALICE.into()), ..Seen::default() }));
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
-    let provider = Arc::new(FakeProvider { pair, rng, seen: seen.clone() });
-    let external = Arc::new(ExternalSignIn::new(provider, None, true));
+    let (seen, external) = provider_for("sub-alice", ALICE);
     let clock = Arc::new(AtomicU64::new(setup_time));
     let running = start(state, &clock, vec![[51; 20], [53; 20], [55; 20]], external);
     let address = running.address.to_string();
-    let join_for = |code: &EnrollmentCode| -> Join {
-        let (address, root, code) = (address.clone(), root_der.clone(), code.clone());
-        Box::new(move |_link: &str| {
-            let endpoint =
-                ServerEndpoint::new(&address, SERVER_NAME, RootFingerprint::from_der(&root), &root).map_err(|error| format!("{error:?}"))?;
-            Ok((endpoint, code.clone()))
-        })
-    };
-    let link = || Zeroizing::new("crewcraft://enroll (resolved by the test's join)".to_owned());
+    let join_for = |code: &EnrollmentCode| join_with(&address, &root_der, code);
 
     // 1. A password enrollment is refused on a server that enrolls through its provider, with words that say so.
     let bob_vault = MemoryVault::new();

@@ -294,7 +294,7 @@ fn a_call_reaches_the_other_person_and_ends_for_both() {
     poll_until(
         &mut bob,
         "the call",
-        |update| matches!(update, Update::Calls { open: Some(open), lines, .. } if open.call == call && open.started_by == ALICE && lines.iter().any(|(_, text)| text == "started a call")),
+        |update| matches!(update, Update::Calls { open: Some(open), lines, .. } if open.call == call && open.started_by == ALICE && lines.iter().any(|(_, text)| *text == format!("{ALICE} started a call"))),
     );
     assert!(bob.act(Action::Room(Command::CallJoin { room: room.clone(), call })).is_empty());
     poll_until(&mut bob, "Bob in the call", |update| matches!(update, Update::InCall { call: Some(c), .. } if *c == call));

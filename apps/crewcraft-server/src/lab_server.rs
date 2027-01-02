@@ -330,6 +330,10 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.app_offer(platform, version)
     }
 
+    fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
+        self.inner.app_part(part)
+    }
+
     // The defaults would have nowhere to send feedback (task T506).
     fn takes_feedback(&self) -> bool {
         self.inner.takes_feedback()
@@ -337,6 +341,20 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
 
     fn pass_on(&self, user: &str, feedback: &crewcraft_proto::feedback::Feedback, now_ms: u64) -> crewcraft_proto::feedback::Answer {
         self.inner.pass_on(user, feedback, now_ms)
+    }
+
+    // The default would say nothing of how the app is to look (task T653).
+    fn server_look(&self, groups: &[String]) -> crewcraft_proto::server_look::ServerLook {
+        self.inner.server_look(groups)
+    }
+
+    // The defaults would look behind no link (task T579).
+    fn looks_at_links(&self) -> bool {
+        self.inner.looks_at_links()
+    }
+
+    fn behind_links(&self, user: &str, addresses: &[String], now_ms: u64) -> Vec<crewcraft_proto::link_previews::Looked> {
+        self.inner.behind_links(user, addresses, now_ms)
     }
 
     // The default would know of no devices (task T469).
@@ -347,6 +365,21 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         now_ms: u64,
     ) -> Result<Option<crate::device_session::DevicesAnswer>, AuthError> {
         self.inner.own_devices(session, ask, now_ms)
+    }
+
+    // The defaults would know of no administrator (task T572).
+    fn administers(&self) -> bool {
+        self.inner.administers()
+    }
+
+    fn administer(
+        &self,
+        session: &Self::Session,
+        act: &crewcraft_proto::administration::AdminAct,
+        rooms: &Mutex<DurableServer>,
+        now_ms: u64,
+    ) -> Result<Option<crate::administration::Administered>, AuthError> {
+        self.inner.administer(session, act, rooms, now_ms)
     }
 
     // The default would renew nothing (task T242).

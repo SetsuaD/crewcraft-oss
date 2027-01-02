@@ -1,0 +1,42 @@
+{
+  "id": "T642-device-fonts",
+  "title": "Emoji and other scripts, with the device's own fonts",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "ATTRIBUTION.md",
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/device_fonts.rs",
+    "apps/crewcraft/src/lib.rs",
+    "crates/desktop-ui/Cargo.toml",
+    "crates/desktop-ui/src/emoji.rs",
+    "crates/desktop-ui/src/format_bar.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/rich_text.rs",
+    "crates/desktop-ui/tests/t591_touch_sizes.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CLEAN-ROOM.md",
+    "docs/CRAFT-LIBS.md",
+    "docs/MOBILE.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md",
+    "xtask/src/deb.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t642_emoji.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t642_emoji",
+  "depends_on": [
+    "T475-format-buttons",
+    "T641-stickers"
+  ],
+  "spec": "Emoji and the letters of every script are drawn with the device's own fonts where the bundled Inter lacks them (REQUIREMENTS 2.1, Emoji and other scripts): eframe's system_fonts is on for every system. No font is shipped. The app looks for the device's emoji font on a thread of its own, once, and the window draws emoji with it before any other font, in messages also those Inter has a sign of its own for, such as the red heart; the same sign without the mark for an emoji stays text, and rows keep their height. The Emoji button by the message box, also while a message is edited, and a command in Go to open a dialog: groups, those used lately (until the app ends), a box that finds them by their name or by the short name other programs use, and a skin tone that is kept until the app ends. Those the device's font does not have are left out; a device without an emoji font is told so and shows boxes. Enter or a click puts one where the cursor was in the message box, or over what was selected, and the box has the keyboard again with the cursor after it. Esc goes back to the button. On a phone each is at least 44 points large. The .deb recommends a font with emoji.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/CLEAN-ROOM.md",
+    "crates/desktop-ui/src/stickers.rs"
+  ]
+}

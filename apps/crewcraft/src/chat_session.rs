@@ -10,21 +10,33 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::administration::{AdminAct, AdminAnswer};
+use crewcraft_proto::answers::{AnswerAct, Answered};
+use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
+use crewcraft_proto::call_report::CallReport;
+use crewcraft_proto::call_roles::MeetingRoles;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
+use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::frame::{self, ReceivedFrame};
-use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
+use crewcraft_proto::free_times::{Everybody, TimesAsk};
+use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestPlace, GuestReply};
 use crewcraft_proto::handshake::Hello;
-use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
+use crewcraft_proto::library_shares;
+use crewcraft_proto::link_previews::Looked;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
+use crewcraft_proto::meeting_notes::{Notes, NotesAsk};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::people_groups::Group;
+use crewcraft_proto::pictures::{PictureAnswer, PictureAsk};
 use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Absence, Choice, MAX_STATUS_MINUTES, Presence, valid_text};
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::request::{
@@ -32,10 +44,21 @@ use crewcraft_proto::request::{
     FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
     Response, SavedMessage, SavedPage, SearchHit, WindowFrom,
 };
+use crewcraft_proto::rules::Barred;
 use crewcraft_proto::sections::Section;
+use crewcraft_proto::series::{Occurrence, SeriesAct};
+use crewcraft_proto::server_look::{LookHash, ServerLook};
 use crewcraft_proto::signin::{self, Opening, SignIn};
+use crewcraft_proto::stickers::{Sticker, StickerAsk};
+use crewcraft_proto::tabs::{TabAsk, Tabs};
+use crewcraft_proto::venues::{VenueAnswer, VenueAsk};
 use crewcraft_proto::versions::EarlierVersion;
+use crewcraft_proto::work_hours::{AllHours, Hours, HoursAsk};
+use crewcraft_ui_model::administration::{Administered, Invited};
 use zeroize::Zeroizing;
+
+use crate::server_endpoint::ServerEndpoint;
+use crate::service_cli::E_BAD_FILE;
 
 /// The most earlier versions of one message the app reads (task T479).
 const MAX_VERSIONS: usize = 96;
@@ -108,6 +131,14 @@ pub struct ChatSession<S, D> {
     archived_rooms: std::collections::BTreeSet<String>,
     /// The rooms last listed where not everyone can write (task T521).
     posting: std::collections::BTreeMap<String, crewcraft_proto::posting::Rule>,
+    /// The rooms of the last room list that keep their messages for some days only (task T639).
+    kept_rooms: std::collections::BTreeMap<String, u32>,
+    /// `posters` of the room whose members were listed last (task T540).
+    posters: Vec<String>,
+    /// The person's teams (task T533).
+    teams: Vec<crewcraft_proto::teams::Team>,
+    /// Which of their channels are shared by several teams (task T539).
+    shared: Vec<crewcraft_proto::teams::SharedChannel>,
     /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
     more: u64,
 }
@@ -176,6 +207,10 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             room_details: std::collections::BTreeMap::new(),
             archived_rooms: std::collections::BTreeSet::new(),
             posting: std::collections::BTreeMap::new(),
+            kept_rooms: std::collections::BTreeMap::new(),
+            posters: Vec::new(),
+            teams: Vec::new(),
+            shared: Vec::new(),
             more: 0,
         };
         chat.token = chat.authenticate(opening, deadline)?;
@@ -228,7 +263,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
     /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
     /// name and topic follow, and `room_details` has them (task T319c); `archived_rooms` (task T509) and
-    /// `posting` (task T521) likewise.
+    /// `posting` (task T521), `kept_rooms` (task T639) and `teams` (task T533), with `shared_channels` (task T539), likewise.
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -242,6 +277,9 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let mut details = (!self.describes_rooms()).then(Vec::new);
         let mut archived = (!self.archives_rooms()).then(Vec::new);
         let mut posting = (!self.sets_posting()).then(Vec::new);
+        let mut kept = (!self.says_how_long()).then(Vec::new);
+        let mut teams = (!self.has_teams()).then(Vec::new);
+        let mut shared = (!self.shares_channels()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 match event {
@@ -256,11 +294,19 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     ClientEvent::RoomDetails { id: answered, rooms } if answered == id => details = Some(rooms),
                     ClientEvent::ArchivedRooms { id: answered, rooms } if answered == id => archived = Some(rooms),
                     ClientEvent::Posting { id: answered, rooms } if answered == id => posting = Some(rooms),
+                    ClientEvent::KeptRooms { id: answered, rooms } if answered == id => kept = Some(rooms),
+                    ClientEvent::Teams { id: answered, teams: listed } if answered == id => teams = Some(listed),
+                    ClientEvent::SharedChannels { id: answered, channels } if answered == id => shared = Some(channels),
                     _ => {}
                 }
             }
-            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() && posting.is_some() {
+            let teams_known = teams.is_some() && shared.is_some();
+            let rules_known = archived.is_some() && posting.is_some() && kept.is_some();
+            if listed.is_some() && among.is_some() && details.is_some() && rules_known && teams_known {
+                self.teams = teams.unwrap_or_default();
+                self.shared = shared.unwrap_or_default();
                 self.posting = posting.unwrap_or_default().into_iter().collect();
+                self.kept_rooms = kept.unwrap_or_default().into_iter().collect();
                 self.archived_rooms = archived.unwrap_or_default().into_iter().collect();
                 self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
                 self.room_details = details.unwrap_or_default().into_iter().map(|detail| (detail.room, (detail.name, detail.topic))).collect();
@@ -383,7 +429,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// must be the one the answer announced.
     pub fn download(&mut self, file: [u8; 16], offset: u64, length: u32, now_ms: u64, deadline: Instant) -> Result<Vec<u8>, ChatError> {
         self.files_only()?;
-        let (id, count) = match self.exchange(Request::Download { file, offset, length }, now_ms, 0, deadline)? {
+        self.bytes_of(Request::Download { file, offset, length }, now_ms, deadline)
+    }
+
+    /// Ask `request`, which is answered as a download is.
+    fn bytes_of(&mut self, request: Request, now_ms: u64, deadline: Instant) -> Result<Vec<u8>, ChatError> {
+        let (id, count) = match self.exchange(request, now_ms, 0, deadline)? {
             (id, Response::Ok { cursor }) => (id, cursor),
             (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
         };
@@ -487,10 +538,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.features() & FEATURE_REACTIONS != 0
     }
 
+    /// Whether the server takes any emoji as a reaction, not only the six with a name (`more::ANY_REACTION`, task T643).
+    pub fn any_reaction(&self) -> bool {
+        self.reactions() && self.more & crewcraft_proto::more::ANY_REACTION != 0
+    }
+
     /// Add (`on`) or take back a reaction on the message at `target` (task T341b); returns the reaction's cursor.
     /// `Unsupported` without the feature.
-    pub fn react(&mut self, room: &str, target: u64, reaction: u8, on: bool, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
-        if !self.reactions() {
+    pub fn react(&mut self, room: &str, target: u64, reaction: Reaction, on: bool, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.reactions() || (matches!(reaction, Reaction::Emoji(_)) && !self.any_reaction()) {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::React { room: room.to_owned(), target, reaction, on }, now_ms, 0, deadline)
@@ -611,6 +667,22 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.guest_lobby_exchange(deadline, |session| GuestRequest::close(session, meeting, revision, 0))
     }
 
+    /// Whether the server says where a guest link leads (`more::GUEST_LINKS`, task T370r).
+    pub fn guest_links(&self) -> bool {
+        self.guest_meetings_offered() && self.more & crewcraft_proto::more::GUEST_LINKS != 0
+    }
+
+    /// Where the open guest link of `meeting` leads.
+    pub fn guest_place(&mut self, meeting: u64, deadline: Instant) -> Result<GuestPlace, ChatError> {
+        if !self.guest_links() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.guest_exchange(deadline, |session| GuestRequest::place(session, meeting, 0))? {
+            GuestReply::Place(place) => Ok(place),
+            GuestReply::Created { .. } | GuestReply::Lobby(_) => Err(self.guest_error(GuestRequestError::Malformed)),
+        }
+    }
+
     pub fn guest_decide(
         &mut self,
         meeting: u64,
@@ -629,10 +701,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     ) -> Result<GuestLobby, ChatError> {
         match self.guest_exchange(deadline, prepare)? {
             GuestReply::Lobby(lobby) => Ok(lobby),
-            GuestReply::Created { .. } => {
-                self.closed = true;
-                Err(ChatError::UnexpectedResponse)
-            }
+            GuestReply::Created { .. } | GuestReply::Place(_) => Err(self.guest_error(GuestRequestError::Malformed)),
         }
     }
 
@@ -809,8 +878,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     }
 
     /// The people in `room` and their roles (task T319a): `ListMembers`, then the members frame. `Unsupported`, with
-    /// nothing sent, without the feature. An answer that counts other people than it lists is `UnexpectedResponse` and
-    /// closes the session.
+    /// nothing sent, without the feature. An answer that counts other people than it lists, or without the posters frame
+    /// that comes first where the server has it, is `UnexpectedResponse` and closes the session.
     pub fn list_members(&mut self, room: &str, deadline: Instant) -> Result<Members, ChatError> {
         if !self.manages_members() {
             return Err(ChatError::Unsupported);
@@ -819,26 +888,45 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             (id, Response::Ok { cursor }) => (id, cursor),
             (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
         };
+        let mut posters = (!self.allows_posters()).then(Vec::new);
         loop {
             for event in self.receive(0, 0, deadline)? {
-                if let ClientEvent::Members { id: answered, members } = event
-                    && answered == id
-                {
-                    if u64::try_from(members.people.len()).ok() != Some(count) {
-                        self.closed = true;
-                        return Err(ChatError::UnexpectedResponse);
+                match event {
+                    ClientEvent::Posters { id: answered, people } if answered == id => posters = Some(people),
+                    ClientEvent::Members { id: answered, members } if answered == id => {
+                        let whole = u64::try_from(members.people.len()).ok() == Some(count);
+                        let Some(posters) = posters.filter(|_| whole) else {
+                            self.closed = true;
+                            return Err(ChatError::UnexpectedResponse);
+                        };
+                        self.posters = posters;
+                        return Ok(members);
                     }
-                    return Ok(members);
+                    _ => {}
                 }
             }
         }
+    }
+
+    /// Whether single members can be let post where only admins may (`more::POSTERS`, task T540).
+    pub fn allows_posters(&self) -> bool {
+        self.manages_members() && self.more & crewcraft_proto::more::POSTERS != 0
+    }
+
+    /// Those of the room whose members were listed last.
+    pub fn posters(&self) -> &[String] {
+        &self.posters
     }
 
     /// Make one `change` to `person` in `room`, who had the role `seen` when the asker last looked (task T319a), and
     /// return the cursor of the line it wrote there, or the room's head when there was nothing to change. `Unsupported`,
     /// with nothing sent, without the feature.
     pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole, deadline: Instant) -> Result<u64, ChatError> {
-        if !self.manages_members() {
+        let offered = match change {
+            MemberChange::AllowPosts | MemberChange::StopPosts => self.allows_posters(),
+            _ => self.manages_members(),
+        };
+        if !offered {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::ChangeMember { room: room.to_owned(), person: person.to_owned(), change, seen }, 0, 0, deadline)
@@ -852,6 +940,9 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.room_details.remove(room);
         self.archived_rooms.remove(room);
         self.posting.remove(room);
+        self.teams.iter_mut().for_each(|team| team.channels.retain(|(channel, _)| channel != room));
+        self.teams.retain(|team| !team.channels.is_empty());
+        self.shared.retain(|channel| channel.room != room);
     }
 
     /// Whether a room can be archived and restored (`more::ARCHIVING`, task T509).
@@ -872,6 +963,60 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// The rooms of the last room list where not everyone can write, with their rules.
     pub fn posting(&self) -> &std::collections::BTreeMap<String, crewcraft_proto::posting::Rule> {
         &self.posting
+    }
+
+    /// Whether the server says how long rooms keep their messages, and lets an administrator set it (`more::KEEPING`, task T639).
+    pub fn says_how_long(&self) -> bool {
+        self.describes_rooms() && self.more & crewcraft_proto::more::KEEPING != 0
+    }
+
+    /// The rooms of the last room list that keep their messages for some days only, and for how many.
+    pub fn kept_rooms(&self) -> &std::collections::BTreeMap<String, u32> {
+        &self.kept_rooms
+    }
+
+    /// Whether the server has teams (`more::TEAMS`, task T533). Making one is answered like making a room.
+    pub fn has_teams(&self) -> bool {
+        self.more & crewcraft_proto::more::TEAMS != 0
+    }
+
+    /// The teams the person is in, with their channels, as the last room list had them.
+    pub fn teams(&self) -> &[crewcraft_proto::teams::Team] {
+        &self.teams
+    }
+
+    /// Whether a channel can be shared by several teams (`more::SHARED`, task T539).
+    pub fn shares_channels(&self) -> bool {
+        self.has_teams() && self.more & crewcraft_proto::more::SHARED != 0
+    }
+
+    /// Whether a new team can start with the channels of another (`more::LIKE_TEAMS`, task T556).
+    pub fn makes_teams_like(&self) -> bool {
+        self.has_teams() && self.more & crewcraft_proto::more::LIKE_TEAMS != 0
+    }
+
+    /// The person's channels that are, as the last room list had them.
+    pub fn shared_channels(&self) -> &[crewcraft_proto::teams::SharedChannel] {
+        &self.shared
+    }
+
+    /// Make a team or a channel, rename a team, or share a channel (task T533): the room that was made, if one was. `Unsupported`, with
+    /// nothing sent, without the feature.
+    pub fn team(&mut self, ask: &crewcraft_proto::teams::TeamAsk, deadline: Instant) -> Result<Option<String>, ChatError> {
+        use crewcraft_proto::teams::TeamAsk;
+        let known = match ask {
+            TeamAsk::Share { .. } => self.shares_channels(),
+            TeamAsk::CreateLike { .. } => self.makes_teams_like(),
+            _ => self.has_teams(),
+        };
+        if !known {
+            return Err(ChatError::Unsupported);
+        }
+        let request = Request::Team(ask.clone());
+        if matches!(ask, TeamAsk::Rename { .. } | TeamAsk::Share { .. }) {
+            return self.request(request, 0, 0, deadline).map(|_| None);
+        }
+        self.room_made(request, deadline).map(Some)
     }
 
     /// Whether the server agreed to room names and topics (`request::FEATURE_ROOM_DETAILS`, task T319c).
@@ -955,6 +1100,19 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// Whether the server can say which version of the app people should have (T413a).
     pub fn app_updates(&self) -> bool {
         self.features() & crewcraft_proto::request::FEATURE_APP_UPDATE != 0
+    }
+
+    /// Whether the server may have newer versions of the app to hand out itself (`more::APP_PACKAGES`, T598).
+    pub fn app_packages(&self) -> bool {
+        self.more & crewcraft_proto::more::APP_PACKAGES != 0
+    }
+
+    /// Some bytes of a newer version of the app, none from its end on (T598). `Unsupported` on a server that hands out none.
+    pub fn app_part(&mut self, part: crewcraft_proto::app_update::PackagePart, deadline: Instant) -> Result<Vec<u8>, ChatError> {
+        if !self.app_packages() {
+            return Err(ChatError::Unsupported);
+        }
+        self.bytes_of(Request::AppPackage(part), 0, deadline)
     }
 
     /// The newer version of the app the server has for one of `version` on `platform`, if any (T413a).
@@ -1051,6 +1209,37 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(devices);
+                }
+            }
+        }
+    }
+
+    /// Whether the server gives the person an invitation for another device of theirs (`more::DEVICE_CODES`, task T630).
+    pub fn device_codes(&self) -> bool {
+        self.more & crewcraft_proto::more::DEVICE_CODES != 0
+    }
+
+    /// An invitation for another device of the person, for `endpoint` (task T630). `code` is what their authenticator shows;
+    /// `Rejected(E_CODE_NEEDED)` says that the server wants one.
+    pub fn invite_device(
+        &mut self,
+        endpoint: &ServerEndpoint,
+        code: Option<crewcraft_proto::devices::AuthenticatorCode>,
+        deadline: Instant,
+    ) -> Result<Invited, ChatError> {
+        if !self.device_codes() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::DeviceCode(code), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Administration { id: answered, answer: AdminAnswer::Invitation(invitation) } = event
+                    && answered == id
+                {
+                    return invited(endpoint, &invitation);
                 }
             }
         }
@@ -1194,6 +1383,243 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.request(Request::SetAbsence { absence }, 0, 0, deadline).map(|_| ())
     }
 
+    /// Whether the server keeps when people work (`more::WORK_HOURS`, task T559).
+    pub fn work_hours_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::WORK_HOURS != 0
+    }
+
+    /// When the person and those around them work, with the cursor to ask with next (task T559); `None` when `known` is still
+    /// that.
+    pub fn work_hours(&mut self, known: u64, deadline: Instant) -> Result<Option<(u64, AllHours)>, ChatError> {
+        let (id, cursor) = self.ask_work_hours(HoursAsk::Read { known }, deadline)?;
+        if cursor == known {
+            return Ok(None);
+        }
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::WorkHours { id: answered, all } = event
+                    && answered == id
+                {
+                    return Ok(Some((cursor, all)));
+                }
+            }
+        }
+    }
+
+    /// Say when the person works, or that they do not say (task T559).
+    pub fn give_work_hours(&mut self, hours: Option<Hours>, deadline: Instant) -> Result<(), ChatError> {
+        self.ask_work_hours(HoursAsk::Give { hours }, deadline).map(|_| ())
+    }
+
+    fn ask_work_hours(&mut self, ask: HoursAsk, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.work_hours_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::WorkHours(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// Whether the server has profile pictures (`more::PICTURES`, task T561).
+    pub fn pictures_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::PICTURES != 0
+    }
+
+    /// List who has a profile picture, read one, or give the person's own (task T561): the cursor of a list, and the answer;
+    /// `None` when it is the list the person knows, or their own is kept.
+    pub fn picture(&mut self, ask: PictureAsk, deadline: Instant) -> Result<(u64, Option<PictureAnswer>), ChatError> {
+        if !self.pictures_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let (known, gives) = match &ask {
+            PictureAsk::List { known } => (*known, false),
+            PictureAsk::Of { .. } => (0, false),
+            PictureAsk::Give { .. } => (0, true),
+        };
+        let (id, cursor) = match self.exchange(Request::Picture(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        if gives || (known != 0 && cursor == known) {
+            return Ok((cursor, None));
+        }
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Picture { id: answered, answer } = event
+                    && answered == id
+                {
+                    return Ok((cursor, Some(answer)));
+                }
+            }
+        }
+    }
+
+    /// Whether the server has stickers (`more::STICKERS`, task T641).
+    pub fn stickers_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::STICKERS != 0
+    }
+
+    /// The server's stickers, by name.
+    pub fn stickers(&mut self, deadline: Instant) -> Result<Vec<Sticker>, ChatError> {
+        let asked = self.ask_stickers(StickerAsk::List, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Stickers { id, stickers } = event
+                    && id == asked
+                {
+                    return Ok(stickers);
+                }
+            }
+        }
+    }
+
+    /// Make a sticker called `name` of a picture the person can read in a message or library.
+    pub fn add_sticker(&mut self, file: [u8; 16], name: &str, deadline: Instant) -> Result<(), ChatError> {
+        self.ask_stickers(StickerAsk::Add { file, name: name.to_owned() }, deadline).map(drop)
+    }
+
+    pub fn remove_sticker(&mut self, file: [u8; 16], deadline: Instant) -> Result<(), ChatError> {
+        self.ask_stickers(StickerAsk::Remove { file }, deadline).map(drop)
+    }
+
+    fn ask_stickers(&mut self, ask: StickerAsk, deadline: Instant) -> Result<u32, ChatError> {
+        if !self.stickers_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Stickers(ask), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => Ok(id),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// Whether rooms have tabs (`more::TABS`, task T645).
+    pub fn tabs_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::TABS != 0
+    }
+
+    /// The tabs of `room`, in their order.
+    pub fn tabs(&mut self, room: &str, deadline: Instant) -> Result<Tabs, ChatError> {
+        let (asked, _) = self.ask_tabs(room, TabAsk::List, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Tabs { id, tabs } = event
+                    && id == asked
+                {
+                    return Ok(tabs);
+                }
+            }
+        }
+    }
+
+    /// Change the tabs of `room`, or save the notes of one: the number of a new tab, or the version the notes have then.
+    /// `Rejected(E_CONFLICT)` when somebody else saved them since.
+    pub fn change_tabs(&mut self, room: &str, change: TabAsk, deadline: Instant) -> Result<u64, ChatError> {
+        self.ask_tabs(room, change, deadline).map(|(_, answer)| answer)
+    }
+
+    /// The notes of a tab of `room`; `None` when they are still at version `known`.
+    pub fn tab_notes(&mut self, room: &str, tab: u32, known: u64, deadline: Instant) -> Result<Option<Notes>, ChatError> {
+        let (id, version) = self.ask_tabs(room, TabAsk::Read { tab, known }, deadline)?;
+        self.notes_answer(id, version, known, deadline)
+    }
+
+    fn ask_tabs(&mut self, room: &str, ask: TabAsk, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.tabs_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Tabs { room: room.to_owned(), ask }, 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// Whether the server has a directory of its people (`more::DIRECTORY`, task T560).
+    pub fn directory_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::DIRECTORY != 0
+    }
+
+    /// Find people, read a card, or give the person's own details, which is answered `None` (task T560).
+    pub fn directory(&mut self, ask: DirectoryAsk, deadline: Instant) -> Result<Option<DirectoryAnswer>, ChatError> {
+        if !self.directory_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let gives = matches!(ask, DirectoryAsk::Give { .. });
+        // Longer than the message can carry, which the server would refuse for its text.
+        if let DirectoryAsk::Give { details } = &ask
+            && crewcraft_proto::directory::write_details(&mut Vec::new(), details).is_err()
+        {
+            return Err(ChatError::Rejected(crate::signed_in::E_BAD_TEXT));
+        }
+        let id = match self.exchange(Request::Directory(ask), 0, 0, deadline)? {
+            (_, Response::Ok { .. }) if gives => return Ok(None),
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Directory { id: answered, answer } = event
+                    && answered == id
+                {
+                    return Ok(Some(answer));
+                }
+            }
+        }
+    }
+
+    /// Whether a service may read rooms it is not in (`more::SERVICE_LOOKS`, task T554).
+    pub fn a_service_looks(&self) -> bool {
+        self.more & crewcraft_proto::more::SERVICE_LOOKS != 0
+    }
+
+    /// Whether this person was an administrator when they signed in (`more::ADMINISTRATION`, task T572).
+    pub fn administers(&self) -> bool {
+        self.more & crewcraft_proto::more::ADMINISTRATION != 0
+    }
+
+    /// Look after the people and rooms of the server (tasks T572 to T574), and how long messages are kept (task T639). `endpoint` is what an invitation is made for.
+    pub fn administer(&mut self, endpoint: &ServerEndpoint, act: AdminAct, deadline: Instant) -> Result<Administered, ChatError> {
+        let about_keeping = matches!(act, AdminAct::Kept { .. } | AdminAct::KeepFor { .. });
+        let about_look = matches!(act, AdminAct::Look(_));
+        let about_rules = matches!(act, AdminAct::Rules(_));
+        let about_groups = matches!(act, AdminAct::Groups(_));
+        if !self.administers()
+            || about_keeping && !self.says_how_long()
+            || about_look && !self.server_look_offered()
+            || about_rules && !self.rules_offered()
+            || about_groups && !self.group_changes_offered()
+        {
+            return Err(ChatError::Unsupported);
+        }
+        let changes = matches!(act, AdminAct::Add { .. } | AdminAct::RemoveDevice { .. } | AdminAct::StartOver { .. } | AdminAct::RoomMember { .. });
+        let id = match self.exchange(Request::Administer(act), 0, 0, deadline)? {
+            (_, Response::Ok { cursor }) if changes => return Ok(Administered::Done(cursor)),
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                match event {
+                    ClientEvent::Devices { id: answered, devices } if answered == id => return Ok(Administered::Devices(devices)),
+                    ClientEvent::Administration { id: answered, answer } if answered == id => {
+                        return match answer {
+                            AdminAnswer::People { people, more } => Ok(Administered::People { people, more }),
+                            AdminAnswer::Farewell(farewell) => Ok(Administered::Farewell(farewell)),
+                            AdminAnswer::Rooms { rooms, more } => Ok(Administered::Rooms { rooms, more }),
+                            AdminAnswer::RoomPeople { people, more } => Ok(Administered::RoomPeople { people, more }),
+                            AdminAnswer::Kept(kept) => Ok(Administered::Kept(kept)),
+                            AdminAnswer::Look(now) => Ok(Administered::Look(now)),
+                            AdminAnswer::Rules(now) => Ok(Administered::Rules(now)),
+                            AdminAnswer::Groups(now) => Ok(Administered::Groups(now)),
+                            AdminAnswer::Invitation(invitation) => invited(endpoint, &invitation).map(Administered::Invited),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Whether the server lets moderators look into rooms they are not in (`more::LOOK_INTO`, task T495).
     pub fn looks_into(&self) -> bool {
         self.more & crewcraft_proto::more::LOOK_INTO != 0
@@ -1253,6 +1679,141 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether each room has a library (`more::LIBRARIES`, task T541).
+    pub fn libraries(&self) -> bool {
+        self.files() && self.more & crewcraft_proto::more::LIBRARIES != 0
+    }
+
+    /// Ask for something of a library: the number of the request, or of the entry a change made.
+    fn ask_library(&mut self, ask: crewcraft_proto::library::Ask, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.libraries() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Library(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// One page of what is in a folder of the library of `room`, or in its bin (task T541).
+    pub fn library_page(
+        &mut self,
+        room: &str,
+        at: crewcraft_proto::library::Where,
+        after: Option<crewcraft_proto::library::Place>,
+        deadline: Instant,
+    ) -> Result<crewcraft_proto::library::Page, ChatError> {
+        let (id, _) = self.ask_library(crewcraft_proto::library::Ask::Folder { room: room.to_owned(), at, after }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Shelf { id: answered, page } = event
+                    && answered == id
+                {
+                    return Ok(page);
+                }
+            }
+        }
+    }
+
+    /// The versions of a document in the library of `room`, the newest first (task T541).
+    pub fn document_versions(&mut self, room: &str, entry: u32, deadline: Instant) -> Result<Vec<crewcraft_proto::library::Version>, ChatError> {
+        let (id, _) = self.ask_library(crewcraft_proto::library::Ask::Versions { room: room.to_owned(), entry }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::DocVersions { id: answered, versions } = event
+                    && answered == id
+                {
+                    return Ok(versions);
+                }
+            }
+        }
+    }
+
+    /// Change the library of `room`: the number of the entry it is about (task T541).
+    pub fn change_library(&mut self, room: &str, change: crewcraft_proto::library::Change, deadline: Instant) -> Result<u32, ChatError> {
+        let (_, entry) = self.ask_library(crewcraft_proto::library::Ask::Change { room: room.to_owned(), change }, deadline)?;
+        u32::try_from(entry).map_err(|_| ChatError::Unsupported)
+    }
+
+    /// One page of the documents `ask` is about, the one changed last first, and whether there are more (task T546).
+    pub fn find_documents(
+        &mut self,
+        ask: crewcraft_proto::library::Find,
+        deadline: Instant,
+    ) -> Result<(Vec<crewcraft_proto::library::FoundDocument>, bool), ChatError> {
+        let (id, _) = self.ask_library(crewcraft_proto::library::Ask::Find(ask), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Documents { id: answered, more, found } = event
+                    && answered == id
+                {
+                    return Ok((found, more));
+                }
+            }
+        }
+    }
+
+    /// Make a link to a document (task T544): what names it.
+    pub fn share_document(&mut self, room: &str, entry: u32, may_save: bool, days: u8, deadline: Instant) -> Result<[u8; 16], ChatError> {
+        if !self.libraries() {
+            return Err(ChatError::Unsupported);
+        }
+        let ask = library_shares::Ask::Make { room: room.to_owned(), entry, may_save, days };
+        self.exchange_with_id(Request::Library(crewcraft_proto::library::Ask::Share(ask)), 0, deadline)
+    }
+
+    fn ask_share(&mut self, ask: library_shares::Ask, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        self.ask_library(crewcraft_proto::library::Ask::Share(ask), deadline)
+    }
+
+    /// The links to a document, the newest first (task T544).
+    pub fn document_links(&mut self, room: &str, entry: u32, deadline: Instant) -> Result<Vec<library_shares::Link>, ChatError> {
+        let (id, _) = self.ask_share(library_shares::Ask::List { room: room.to_owned(), entry }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::DocLinks { id: answered, links } = event
+                    && answered == id
+                {
+                    return Ok(links);
+                }
+            }
+        }
+    }
+
+    /// End a link to a document of `room` (task T544).
+    pub fn end_share(&mut self, room: &str, share: [u8; 16], deadline: Instant) -> Result<(), ChatError> {
+        self.ask_share(library_shares::Ask::End { room: room.to_owned(), share }, deadline).map(|_| ())
+    }
+
+    /// The document a link leads to, which can then be downloaded (task T544).
+    pub fn open_share(&mut self, share: [u8; 16], deadline: Instant) -> Result<library_shares::Shared, ChatError> {
+        let (id, _) = self.ask_share(library_shares::Ask::Open { share }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::SharedDoc { id: answered, shared } = event
+                    && answered == id
+                {
+                    return Ok(shared);
+                }
+            }
+        }
+    }
+
+    /// Save an upload of the person's as the next version of the document a link leads to (task T544): its number.
+    pub fn save_share(&mut self, share: [u8; 16], seen: u16, file: [u8; 16], deadline: Instant) -> Result<u16, ChatError> {
+        let (_, version) = self.ask_share(library_shares::Ask::Save { share, seen, file }, deadline)?;
+        u16::try_from(version).map_err(|_| ChatError::Unsupported)
+    }
+
+    /// A copy of a file the person can read, called `name`, for a message of theirs in `room` (task T543).
+    pub fn take_file(&mut self, room: &str, file: [u8; 16], name: &str, deadline: Instant) -> Result<[u8; 16], ChatError> {
+        if !self.libraries() {
+            return Err(ChatError::Unsupported);
+        }
+        let ask = crewcraft_proto::library::Ask::Take { room: room.to_owned(), file, name: name.to_owned() };
+        self.exchange_with_id(Request::Library(ask), 0, deadline)
+    }
+
     /// Whether the server searches page after page (`more::FIND`, task T492).
     pub fn finds(&self) -> bool {
         self.more & crewcraft_proto::more::FIND != 0
@@ -1273,6 +1834,79 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok((found, more));
+                }
+            }
+        }
+    }
+
+    /// Whether an administrator can change the groups of people (`more::GROUP_CHANGES`, task T657).
+    pub fn group_changes_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::GROUP_CHANGES != 0
+    }
+
+    /// Whether the server can have rules about what people may do (`more::RULES`, task T656).
+    pub fn rules_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::RULES != 0
+    }
+
+    /// What this person may not do there; nothing at a server without such rules (task T656).
+    pub fn may_do(&mut self, deadline: Instant) -> Result<Barred, ChatError> {
+        if !self.rules_offered() {
+            return Ok(Barred::default());
+        }
+        match self.exchange(Request::MayDo, 0, 0, deadline)? {
+            (_, Response::Ok { cursor }) => Ok(Barred(cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// Whether the server says how the organization wants the app to look (`more::SERVER_LOOK`, task T653).
+    pub fn server_look_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::SERVER_LOOK != 0
+    }
+
+    /// How the organization wants the app to look, with its hash; `None` when it is the look with the hash `have` (task T653).
+    pub fn server_look(&mut self, have: LookHash, deadline: Instant) -> Result<Option<(LookHash, ServerLook)>, ChatError> {
+        if !self.server_look_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::ServerLook(have), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::ServerLook { id: answered, look } = event
+                    && answered == id
+                {
+                    let Some((hash, look)) = look else { return Ok(None) };
+                    let look = crate::look_file::arrived(&hash, &look).ok_or(ChatError::Rejected(E_BAD_FILE))?;
+                    return Ok(Some((hash, look)));
+                }
+            }
+        }
+    }
+
+    /// Whether the server looks behind links (`more::LINK_PREVIEWS`, task T579).
+    pub fn link_previews_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::LINK_PREVIEWS != 0
+    }
+
+    /// What the server knows now of what is behind `addresses`, one row for each (task T579).
+    pub fn link_previews(&mut self, addresses: &[String], deadline: Instant) -> Result<Vec<Looked>, ChatError> {
+        if !self.link_previews_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::LinkPreviews(addresses.to_vec()), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::LinkPreviews { id: answered, rows } = event
+                    && answered == id
+                {
+                    return Ok(rows);
                 }
             }
         }
@@ -1345,6 +1979,22 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server sends a message again and again (`more::REPEATS`, task T563).
+    pub fn repeats_offered(&self) -> bool {
+        self.later_offered() && self.more & crewcraft_proto::more::REPEATS != 0
+    }
+
+    /// `send_later`, and again at each time of `repeat` (task T563).
+    pub fn send_repeatedly(&mut self, draft: Draft, repeat: Repeat, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.repeats_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Repeat { draft, repeat }, 0, 0, deadline)?.1 {
+            Response::Ok { cursor } => Ok(cursor),
+            Response::Error { code, .. } => Err(ChatError::Rejected(code)),
+        }
+    }
+
     /// The person's messages that wait to be sent, after doing `act` with one of them (task T487).
     pub fn waiting(&mut self, act: Option<Act>, deadline: Instant) -> Result<Vec<Waiting>, ChatError> {
         if !self.later_offered() {
@@ -1360,6 +2010,32 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(waiting);
+                }
+            }
+        }
+    }
+
+    /// Whether services can suggest messages to the person (`more::SUGGESTIONS`, task T553). What to do with one is
+    /// `waiting`'s, so that is needed too.
+    pub fn suggestions_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::SUGGESTIONS != 0 && self.later_offered()
+    }
+
+    /// The messages that services suggest to the person (task T553).
+    pub fn suggestions(&mut self, deadline: Instant) -> Result<Vec<crewcraft_proto::suggestions::Suggested>, ChatError> {
+        if !self.suggestions_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Suggestions, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Suggestions { id: answered, suggestions } = event
+                    && answered == id
+                {
+                    return Ok(suggestions);
                 }
             }
         }
@@ -1456,6 +2132,21 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server knows who may speak, show a camera and share a screen in a call (`more::CALL_ROLES`, task T565).
+    pub fn call_roles_offered(&self) -> bool {
+        self.call_acts() && self.more & crewcraft_proto::more::CALL_ROLES != 0
+    }
+
+    /// Whether a call can be put on hold (`more::CALL_HOLD`, task T649).
+    pub fn call_hold_offered(&self) -> bool {
+        self.call_roles_offered() && self.more & crewcraft_proto::more::CALL_HOLD != 0
+    }
+
+    /// Whether a call can be split into small groups (`more::CALL_GROUPS`, task T652).
+    pub fn call_groups_offered(&self) -> bool {
+        self.call_hold_offered() && self.more & crewcraft_proto::more::CALL_GROUPS != 0
+    }
+
     /// Whether the server knows raised hands and the rest of `call_acts` (`more::CALL_ACTS`, task T510).
     pub fn call_acts(&self) -> bool {
         self.more & crewcraft_proto::more::CALL_ACTS != 0
@@ -1475,6 +2166,210 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     return Ok(now);
                 }
             }
+        }
+    }
+
+    /// Whether the server counts how the sound of calls was (`more::CALL_REPORTS`, task T580).
+    pub fn call_reports_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::CALL_REPORTS != 0
+    }
+
+    /// Say how the sound of a call was for this person (task T580).
+    pub fn call_report(&mut self, call: u64, report: CallReport, deadline: Instant) -> Result<(), ChatError> {
+        if !self.call_reports_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        self.accepted(Request::CallReport { call, report }, deadline).map(|_| ())
+    }
+
+    /// Whether who will do what in a meeting can be chosen beforehand (`more::MEETING_ROLES`, task T566).
+    pub fn meeting_roles_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_ROLES != 0
+    }
+
+    /// The roles of meeting `meeting`, after `act`, one about roles, or `Look` (task T566): `MeetingRoles`, then its frame.
+    pub fn meeting_roles(&mut self, meeting: u64, act: CallAct, deadline: Instant) -> Result<MeetingRoles, ChatError> {
+        if !self.meeting_roles_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::MeetingRoles { meeting, act }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::MeetingRoles { id: answered, roles } = event
+                    && answered == id
+                {
+                    return Ok(roles);
+                }
+            }
+        }
+    }
+
+    /// Whether meetings can repeat (`more::MEETING_SERIES`, task T569).
+    pub fn series_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_SERIES != 0
+    }
+
+    /// Whether a series can go on differently from one of its meetings on (`more::SERIES_PLANS`, task T646).
+    pub fn series_plans_offered(&self) -> bool {
+        self.series_offered() && self.more & crewcraft_proto::more::SERIES_PLANS != 0
+    }
+
+    /// Do `act`: the meetings it made, changed or asked for (task T569). `MeetingSeries`, then its frame.
+    pub fn meeting_series(&mut self, act: SeriesAct, deadline: Instant) -> Result<Vec<Occurrence>, ChatError> {
+        if !self.series_offered() || (matches!(act, SeriesAct::Plan { .. }) && !self.series_plans_offered()) {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::MeetingSeries(act), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Series { id: answered, meetings } = event
+                    && answered == id
+                {
+                    return Ok(meetings);
+                }
+            }
+        }
+    }
+
+    /// Whether the server tells when the people of a room are taken (`more::FREE_TIMES`, task T571).
+    pub fn free_times_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::FREE_TIMES != 0
+    }
+
+    /// When the people of a room are taken (task T571). `FreeTimes`, then its frame.
+    pub fn free_times(&mut self, ask: TimesAsk, deadline: Instant) -> Result<Everybody, ChatError> {
+        if !self.free_times_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::FreeTimes(ask), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::FreeTimes { id: asked, all } = event
+                    && asked == id
+                {
+                    return Ok(all);
+                }
+            }
+        }
+    }
+
+    /// Whether people are asked whether they come to a meeting (`more::MEETING_ANSWERS`, task T570).
+    pub fn answers_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_ANSWERS != 0
+    }
+
+    /// Whether another time can be proposed for a meeting (`more::PROPOSED_TIMES`, task T647).
+    pub fn proposed_times_offered(&self) -> bool {
+        self.answers_offered() && self.more & crewcraft_proto::more::PROPOSED_TIMES != 0
+    }
+
+    /// Do `act`: say whether the person comes to meetings, or ask who does (task T570). `MeetingAnswers`, then its frame.
+    pub fn meeting_answers(&mut self, act: AnswerAct, deadline: Instant) -> Result<Answered, ChatError> {
+        if !self.answers_offered() || (act.proposes() && !self.proposed_times_offered()) {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::MeetingAnswers(act), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Answers { id: asked, answered } = event
+                    && asked == id
+                {
+                    return Ok(answered);
+                }
+            }
+        }
+    }
+
+    /// Whether the server has places to meet (`more::VENUES`, task T648).
+    pub fn venues_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::VENUES != 0
+    }
+
+    /// Do `ask`: list or change the places to meet, or book one. `Venues`, then its frame.
+    pub fn venues(&mut self, ask: VenueAsk, deadline: Instant) -> Result<VenueAnswer, ChatError> {
+        if !self.venues_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::Venues(ask), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Venues { id: asked, answer } = event
+                    && asked == id
+                {
+                    return Ok(answer);
+                }
+            }
+        }
+    }
+
+    /// Whether the server tells who came to a meeting (`more::ATTENDANCE`, task T557).
+    pub fn attendance_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::ATTENDANCE != 0
+    }
+
+    /// Who came to meeting `meeting`, and when (task T557): `Attendance`, then the attendance frame.
+    pub fn attendance(&mut self, meeting: u64, deadline: Instant) -> Result<Attendance, ChatError> {
+        if !self.attendance_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Attendance { meeting }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Attendance { id: answered, attendance } = event
+                    && answered == id
+                {
+                    return Ok(attendance);
+                }
+            }
+        }
+    }
+
+    /// Whether the server keeps notes for meetings (`more::MEETING_NOTES`, task T558).
+    pub fn notes_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_NOTES != 0
+    }
+
+    /// The notes of meeting `meeting` (task T558); `None` when they are still at version `known`.
+    pub fn notes(&mut self, meeting: u64, known: u64, deadline: Instant) -> Result<Option<Notes>, ChatError> {
+        let (id, version) = self.ask_notes(NotesAsk::Read { meeting, known }, deadline)?;
+        self.notes_answer(id, version, known, deadline)
+    }
+
+    /// The notes that request `id` read, which the server has at `version`; `None` when that is the one that is known.
+    fn notes_answer(&mut self, id: u32, version: u64, known: u64, deadline: Instant) -> Result<Option<Notes>, ChatError> {
+        if version == known {
+            return Ok(None);
+        }
+        if version == 0 {
+            return Ok(Some(Notes::default()));
+        }
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Notes { id: answered, notes } = event
+                    && answered == id
+                {
+                    return Ok(Some(notes));
+                }
+            }
+        }
+    }
+
+    /// Save `text` as the notes of meeting `meeting`, in the place of version `version` (task T558); returns the version
+    /// they have then. `Rejected(E_CONFLICT)` when somebody else saved since.
+    pub fn save_notes(&mut self, meeting: u64, version: u64, text: &str, deadline: Instant) -> Result<u64, ChatError> {
+        self.ask_notes(NotesAsk::Save { meeting, version, text: text.to_owned() }, deadline).map(|(_, version)| version)
+    }
+
+    fn ask_notes(&mut self, ask: NotesAsk, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.notes_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::MeetingNotes(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
         }
     }
 
@@ -2135,4 +3030,10 @@ pub fn end_session<S: Read + Write>(
         signin::Reply::Ended => Ok(()),
         _ => Err(ChatError::SignInProtocol),
     }
+}
+
+/// The invitation as a link for `endpoint`, which is what a person passes on.
+fn invited(endpoint: &ServerEndpoint, invitation: &crewcraft_proto::administration::Invitation) -> Result<Invited, ChatError> {
+    let link = endpoint.invitation_link(&invitation.code, invitation.organization).ok_or(ChatError::UnexpectedResponse)?;
+    Ok(Invited { link, expires_ms: invitation.expires_ms })
 }

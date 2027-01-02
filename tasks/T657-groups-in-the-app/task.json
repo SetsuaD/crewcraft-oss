@@ -1,0 +1,49 @@
+{
+  "id": "T657-groups-in-the-app",
+  "title": "Groups of people, made and changed by an administrator in the app",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/administration.rs",
+    "apps/crewcraft-server/src/group_admin.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/group_commands.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/people_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/administration.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/server_groups.rs",
+    "crates/desktop-ui/src/server_look.rs",
+    "crates/desktop-ui/src/server_rules.rs",
+    "crates/desktop-ui/tests/t591_touch_sizes.rs",
+    "crates/desktop-ui/tests/t656_rules_window.rs",
+    "crates/desktop-ui/tests/t657_groups_window.rs",
+    "crates/proto/src/administration.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/people_groups.rs",
+    "crates/server-core/src/people_groups.rs",
+    "crates/ui-model/src/administration.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t657_groups_app.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t657_groups_app",
+  "depends_on": [
+    "T520-people-groups",
+    "T572-administration",
+    "T656-what-people-may-do"
+  ],
+  "spec": "The groups of REQUIREMENTS 2.12 (T520) could only be changed with the operator's commands, though what people may do (T656) and themes (T653) are for groups and an administrator sets those in the app. Now an administrator lists the groups, sees who is in one, puts somebody in and takes somebody out, in a dialog or with `server-groups` (`AdminAct::Groups`, act 15 of request 126, answer 15 of frame 197, announced by `more::GROUP_CHANGES`).\n\nThe rules are those of the operator's commands: a group is made with its first person and gone with its last; its name is no name that already mentions somebody; whoever is put in one has an account or is expected. Each change is a line in the audit log, `group.add` or `group.remove`, written first with the administrator's name; what cannot be written there is not done. An administrator can put anybody in a group, themselves too: a group lets nobody read anything, and whom a rule is for is theirs to say anyway.\n\nNot here: groups that an identity provider decides, and a new name for a group.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md"
+  ]
+}

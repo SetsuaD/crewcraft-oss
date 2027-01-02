@@ -69,6 +69,8 @@ under `tasks/`.
 **Chat**
 - Write to one person: the two of you have one direct message, whoever opens it first. Keep notes to yourself, which no other user sees.
 - Make a group room: name it, find the people by their address, and it appears in their list within seconds.
+- The command-line chat goes from room to room too: `rooms` lists yours, `go <room>` goes to one, and
+  `room new <name> | <address>, <address>`, `direct <address>` and `notes` start new ones.
 - A room's owners and admins add and remove people and give roles, and anyone can leave. The room says each change in
   a line, and a room you are no longer in leaves your list. In the window the Members button of a room shows who is in
   it, with each person's role, and offers what your own role allows; it asks before it removes someone, makes someone
@@ -82,7 +84,38 @@ under `tasks/`.
   still reads and searches an archived room, listed under Archive, and nobody writes in it until it is restored.
 - And they say who can write in a room: everyone, only admins with replies by everyone, or only admins. That makes a room
   for announcements. It is in the Members pane, or `posting everyone|replies|admins` on the command line; whoever cannot
-  start a post there reads why in place of the message box.
+  start a post there reads why in place of the message box. A single member can be let post there too, with Change next
+  to their name or `member allow <email>` and `member disallow <email>`.
+- Teams, each with channels: a team has a General channel from the start, its owners and admins add others, and everyone
+  in the team is in all of them. People are added to the team or taken out of it in General, once for every channel. The
+  room list has each team with its channels under it, and New team and Add channel make them. On the command line:
+  `teams`, `team new <name>`, `team rename <name>` and `channel new <name>`.
+- A new team can start with the channels another of your teams has: their names, topics and rules for who can write, and
+  none of what is in them. Pick it in the New team form, or write `team copy <name>` in a channel of the other team.
+- Whoever leads a team also archives it with every channel, and restores it, in General's Members pane or with
+  `team archive` and `team restore`. A channel that was archived on its own before stays archived.
+- Private channels, for part of a team: whoever makes one adds people of the team to it, and nobody else is told that it is
+  there. Whoever leaves the team is out of it too. On the command line: `channel private <name>`.
+- Channels shared by several teams, for work they do together: everyone in any of the teams is in the channel, and people
+  come and go with their team. Whoever leads both teams shares it, with Share with in its Members pane or `channel share
+  <team>`, and whoever leads one of them stops it, with `channel unshare <team>`.
+- A channel shows posts, each with who wrote it, its latest replies under it and a Reply button; all its replies are in
+  its thread. Other rooms and direct messages stay a conversation in bubbles.
+- A library in every room: folders and documents that keep their earlier versions, and a bin from which what was deleted
+  can be restored for 30 days. Your own notes room has your own files. In the app it is the Library button beside Members;
+  on the command line `library list`, `library put <file>`, `library get <document>` and more. A file of a message is kept
+  in any library you can change, and a document is sent in a message, without saving it on your computer first. The Files
+  area searches the libraries of all your rooms as well as the files of messages. A document's "Links" make a link that lets others
+  on the server open it, or save new versions of it, until a day you choose. "Open in file
+  manager" shows all your libraries in your computer's file manager until you sign out, so any program opens documents there
+  and saves into them; on the command line it is `library open`.
+- Emoji in color and the letters of every script, drawn with your device's own fonts. The Emoji button by the message box
+  finds one by its name.
+- GIFs and other moving pictures play in the conversation, with a button that pauses them. Stickers: make one from any picture
+  in a message you can read, and everybody on the server finds it by name behind the Stickers button and puts it in a message;
+  on the command line `stickers` and `sticker send <name>`.
+- Tabs over a room: a web page, a document of its library, or notes that everybody in the room writes together. On the command
+  line `tabs`, `tab page <name> | <address>` and `tab notes <name>`.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.
@@ -91,11 +124,14 @@ under `tasks/`.
   Copy link on a message or a room gives a link that opens it in the app of anyone who is in that room, also from an
   email or a web page on Windows, Linux, Android and iPhone; so does an invitation link. On a computer CrewCraft runs
   once: starting it again shows the window that is open.
+  A line that starts with `# ` is a title, and one that starts with `#! ` is the headline of an announcement, on a band
+  across the message.
   The Format button writes the marks for you, around the words you select; so do Ctrl+B, Ctrl+I and Ctrl+E.
 - Send, edit and delete your own messages (an admin or an owner of a room can delete what others wrote in it, and the
   server's audit log says so); a line says where a message was deleted; what a message said before it was edited, for its
   author and for an admin or an owner; threaded replies, which can be edited, deleted
-  and reacted to like any message; quote replies; reactions; pinned messages and a Saved list.
+  and reacted to like any message; quote replies; reactions with any emoji, on the command line `react <cursor> <emoji>`;
+  pinned messages and a Saved list.
 - Forward a message, with its files, to another room or person. The server makes the copy, so it says who wrote the
   message and when, whoever sent it on. The command-line chat does the same (`forward <cursor> <room>`).
 - Mention a person, a group such as `@on-call`, or everyone in the room: type `@` and pick from what is offered, or write
@@ -106,8 +142,14 @@ under `tasks/`.
   taskbar. They are kept in `quiet.toml` in the app's data folder, which can also be written by hand while the app is
   closed.
 - Choose light or dark colors, or let them follow the device, and the high-contrast theme. The choice shows at once and is
-  kept on that device in `my-colors.toml` in the app's data folder; an organization's `appearance.toml` says what holds
-  until someone chooses.
+  kept on that device in `my-colors.toml` in the app's data folder.
+- Whoever runs the server gives every app the organization's name, its own themes, also for some groups only, and the colors to
+  begin with ([docs/SERVER.md](docs/SERVER.md)). What a person chooses goes before that.
+- Make text and buttons larger or smaller, from 80 to 200 %, under Display or with Ctrl+Plus, Ctrl+Minus and Ctrl+0. It is
+  kept on that device with the colors. Until you choose, a phone, Windows and Linux say how large (their own setting for text).
+- Devices that are set to high contrast get the high contrast theme until you choose one, and where they are
+  set to less motion nothing fades or glides. In a small window, or at a large size, the app shows one thing at a time as it does
+  on a phone.
 - See which version the app is, and the license of all the software in it, under About, before signing in too.
   `crewcraft licenses` lists the same, and `crewcraft licenses <name>` prints the license texts of one.
 - Mark a message important or urgent. An urgent one tells people again every two minutes until they read it, for twenty
@@ -120,13 +162,21 @@ under `tasks/`.
   sections (`read`, `unread`, `pin`, `unpin`, `hide`, `unhide`, `sections`, `section ...`).
 - See your own devices, sign out one you left signed in, or all others, and remove one that is lost. In the command-line
   chat: `devices`, `device sign-out <number>`, `device sign-out others`, `device remove <number>`.
+- Add your phone or another computer yourself: "Your devices" shows a link, also as a picture for a phone's camera, after a
+  code of your authenticator. On the command line: `device invite <code>`.
 - Work without the mouse: Ctrl+K (Cmd+K on a Mac) opens a box that goes to a room, a person or a command by part of its
   name, such as "mute" or "pause", and F1 lists the keyboard shortcuts.
 - Scroll back to a room's first message, and search all messages, or only the active rooms, the archive or one room. A
   hit opens its room on the message, however old it is.
-- Files: attach them (also from the keyboard), paste a screenshot into a message, download them, image previews, a Files area for every file in your
+- Files: attach them from the computer's file chooser or by dropping them, paste a screenshot into a message, download them, image previews that open as large as the window, a Files area for every file in your
   rooms, by kind, room and words, and per-person storage quotas. On a computer, open what you saved or show it in its
   folder. In the command-line chat: `send <file> | <message>`, `save <cursor> [<folder>]`; `sync` names the files.
+- Voice messages: Record beside the message box records up to 5 minutes, which you can play and take off again before you
+  send it. It is an ordinary sound file (Opus in Ogg) that other programs open too, and Play stands beside every such file.
+  In the command-line chat: `voice <seconds>`, `voice play <cursor>`.
+- A message shows what is behind its first link: the title of the page, what it says of itself, and its site. The server
+  looks, so the page never sees who reads the message, and only at the sites its operator lists. In the command-line chat:
+  `links <cursor>`.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
 - See who is there, busy, away or in a call, and say it of yourself with a line of your own, until a time you choose.
@@ -134,19 +184,39 @@ under `tasks/`.
   whatever program you use there; CrewCraft reads how long ago the last input was and nothing else about it.
 - Say when you are out of office: from when until when, and what to tell people. Whoever writes to you or mentions you
   reads it above their message box before they send.
+- Say which days and hours you work. Others see them in Members, with the time where you are when that is another than
+  theirs, and are told above their message box when they write to you outside them. It moves with you to another time zone.
+- Find the people of your server by name, job title, department or location. Their card says how to reach them, who they
+  report to and who reports to them, and you write to or call them from it. You decide whether yours has a phone number.
+- Give yourself a picture. It stands beside your messages, in the members of a room and on your card.
 - See who is writing a message in the room you have open.
 - What arrives in the room you are reading is read at once, on all your devices.
 - See who has read your messages, in direct messages and in rooms of up to 20 people. Who turns this off shows nothing
   and sees nothing.
 - Report a message to the people who moderate the server. They see what it said, and can delete it or close the report.
+- Administrators look after the people of the server in the app: they list them, add and invite somebody, remove a lost device
+  let somebody start over who lost their password or authenticator, and take out somebody who left, whose rooms get another
+  owner. All of it is in the audit log. In the command-line chat:
+  `server-people [<part of an address>]`, `server-person <address>`, `server-person add|invite|start-over <address>`,
+  `server-person remove-device <address> <number>`, `server-person left-dry-run|left <address> [<colleague>]`.
+  They look after rooms they are not in, too: who is there, who owns it, and taking somebody out. They read nothing that is
+  written there. `server-rooms [<part of a name or an address>]`, `server-room <short name>`,
+  `server-room <short name> member|admin|owner|remove <address>`.
+  And they set how the app looks for everybody: the organization's name and logo, the theme and the colors to begin with, and themes of
+  its own, which they see in their own window before the server gets them (`server-look`).
+  And they say what people may do, for everybody, for some groups or for all but some: change or delete what they sent, make
+  rooms, send files or urgent messages, start calls, invite guests; and see what one person may do and why (`server-rules`).
+  And they make the groups of people that messages mention, rules are for and themes are for (`server-groups`).
 - Say what does not work or what would be better with the Feedback button: it goes to the service whoever runs the server
   has named, with a picture of the window only if you want that, and you get the number it was given there.
 - Whoever runs the server sees how much it is used, day by day (`crewcraft-server usage`): people, messages, files and
-  calls, as counts only.
+  calls, as counts only. `crewcraft-server call-quality` does the same for the sound of calls: how often there was none and
+  why, and how often it was cut off or poor.
 - Moderators can list all rooms and read any conversation, except a person's own notes. The server writes each list and each
   page they read to its audit log before they see it, and the app tells everybody that moderators can do this.
 - Send a message later: the server sends it at the time you choose, also when your app is closed. Until then you can
-  change it, send it now or delete it.
+  change it, send it now or delete it. It can be sent again every day, weekday, week, 2 weeks or month until a day you
+  choose, always at the same time on your clock.
 - Polls: ask the people in a room something and let them choose, one answer or several. Everybody sees the count as it
   grows, and who chose what if the poll says so.
 - A system notification for a new message in a room you are not looking at, on Linux and Windows; choosing it opens
@@ -176,11 +246,24 @@ under `tasks/`.
   microphone and speaker you choose, without a headset too: echo and steady noise are taken out. You can mute yourself
   from anywhere in the window, and turn on your camera: everybody's picture shows above whatever you are doing. A computer
   uses the camera you choose, and a phone its front or back one. On a computer a screen or a single window can be shared with the call.
+- Pop out the call into its own window, which can stay on top of other apps, and go on writing in the first one.
+- Open a chat in its own window, which can stay on top of other apps, and work in another room beside it. Up to eight chats
+  can have one.
+- When the connection is poor, the call says what that does: the others do not hear all you say, you do not hear all they
+  say, or it arrives late.
 - In a call, raise a hand, react, and see who did. Whoever started the call or called the meeting, and the room's admins
   and owners, can mute everybody else, take hands down and put one person in the spotlight. People unmute themselves.
+- Put a call on hold, join another one meanwhile, and go back to either. The others see who has it on hold.
+- Move a call you are in on another device to this one.
+- Ring somebody else into the call. Somebody who is not in its room joins in a new room, where the call goes on with everybody
+  who was in it. A call can be handed over: you leave it once the other person is in it.
+- Split a call into small groups, for some minutes or until you bring everybody back. Each group hears and sees only itself, and
+  whoever leads the call can visit them and move people.
 - A calendar showing a week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict
   handling and changes made by others shown as they happen. A meeting can be saved as a calendar file (iCalendar) for
-  another calendar of yours. The command-line chat does all of it too, the lobby included.
+  another calendar of yours. During and after a meeting you see who came, when and for how long, guests too, and can save
+  that as a file for a spreadsheet. A meeting has notes that everybody in its room writes together, before, during and
+  after it, and before it begins you choose who may speak, show a camera and share a screen in it. Meetings can repeat: every day, week or month, for example, and go on differently from any of them on. Everybody in the room can say whether they come, sees who does, and can propose another time. An administrator lists the places to meet, such as meeting rooms, and whoever plans a meeting books one that is free then. The form offers times at which everybody is free. The command-line chat does all of it too, the lobby included.
 - Guest meetings on the server: an expiring guest link, a lobby, admit, decline and remove. Guests cannot join from a
   browser yet.
 
@@ -188,6 +271,10 @@ under `tasks/`.
 - Import history from a Microsoft Teams export as read-only archive rooms, and carry an archived conversation on as an
   active one.
 - Invite people, create rooms and add members while the server runs, from an owner-only control socket.
+- Export everything one person wrote, or a whole room, for a legal request: pages to read, the same for programs, the files,
+  and checksums that show later that nothing was left out or changed.
+- Remove messages for good after as many days as you say, for the whole server or a room, and hold what a legal case needs.
+- Take the words of removed and deleted messages, and their files, off the server's disk while it runs.
 - Release signatures and signed release manifests for updates.
 - Themes: the window takes its look from a contrast-checked theme file.
 - Screen readers: named controls and previews, and announcements of new messages elsewhere, calls and connection

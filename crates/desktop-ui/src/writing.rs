@@ -59,7 +59,7 @@ impl Window {
     pub(crate) fn say_writing(&mut self, ui: &Ui, room: &str) {
         let now = ui.input(|input| input.time);
         let lately = self.writing.said.as_ref().is_some_and(|(there, said)| there == room && now - said < SAY_EVERY);
-        if self.writing.offered && !lately && !self.draft.trim().is_empty() {
+        if self.writing.offered && !lately && !self.composer.draft(room).trim().is_empty() {
             self.writing.said = Some((room.to_owned(), now));
             self.actions.push(Action::Room(Command::Writing { room: room.to_owned() }));
         }

@@ -195,6 +195,7 @@ impl Staff {
         let cursor = match &reply {
             GuestReply::Created { lobby, .. } => lobby.meeting,
             GuestReply::Lobby(lobby) => lobby.revision,
+            GuestReply::Place(place) => place.meeting,
         };
         assert_eq!(answer, Response::Ok { cursor });
         reply
@@ -227,7 +228,7 @@ fn draft(room: &str) -> GuestMeetingDraft {
     GuestMeetingDraft {
         room: room.into(),
         start_ms: NOW,
-        duration: 30,
+        duration: 120,
         title: "Planning".into(),
         agenda: "Private notes".into(),
         host_name: "Ana".into(),

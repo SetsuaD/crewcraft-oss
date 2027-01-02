@@ -11,6 +11,7 @@ use crate::unread::ReadMarkers;
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::mention::{EVERYONE, Groups, resolve_in};
 use crewcraft_proto::posting::{Posting, Rule};
+use crewcraft_proto::reaction::{MAX_KINDS, Reaction};
 use crewcraft_proto::room_settings::{RoomSetting, RoomSettings};
 
 /// Longest message, in chars after trimming.
@@ -36,7 +37,7 @@ pub enum EventKind {
     /// (task T341a).
     Reacted {
         target: u64,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
     },
     /// The room's pin after a change; zero means unpinned. Its snapshot is sent separately (task T343).
@@ -66,7 +67,7 @@ pub enum EventKind {
 }
 
 /// Who reacted to one message: by reaction code, the people, sorted (task T341a).
-pub type Reactions = BTreeMap<u8, BTreeSet<String>>;
+pub type Reactions = BTreeMap<Reaction, BTreeSet<String>>;
 
 /// One entry of the room's log. Every successful change appends exactly one event; its cursor is the log's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,10 +100,13 @@ pub enum ServiceError {
     NoSuchMessage,
     /// A reaction code outside `push::REACTIONS` (task T341a).
     BadReaction,
+    /// One more kind of reaction on a message that has `reaction::MAX_KINDS` (task T643).
+    TooManyReactions,
 }
 
 const ROOM_ID: &str = "room";
 
+#[derive(PartialEq, Eq)]
 pub struct RoomService {
     room: Room,
     /// Current membership's join cursor; never inferred from the bounded event tail (T347).
@@ -121,10 +125,17 @@ pub struct RoomService {
     read_only: bool,
     /// Archived by its people (task T509): it accepts no writes until they restore it.
     put_away: bool,
+    /// Its team is archived (task T538).
+    team_away: bool,
     /// Each member's own pin, mute and hide settings and their revision (task T346).
     settings: HashMap<String, (RoomSettings, u64)>,
     /// Who can write here (task T521).
     posting: Posting,
+    /// The members an admin lets post whatever `posting` says (task T540). Nobody while everyone can write.
+    posters: BTreeSet<String>,
+    /// The services an admin lets only suggest messages here and not post (task T555). It holds for one that is taken out
+    /// and put back in.
+    only_suggest: BTreeSet<String>,
     /// The named groups of the server (task T520).
     groups: std::sync::Arc<Groups>,
 }
@@ -144,8 +155,11 @@ impl RoomService {
             pin_body: None,
             read_only: false,
             put_away: false,
+            team_away: false,
             settings: HashMap::new(),
             posting: Posting::default(),
+            posters: BTreeSet::new(),
+            only_suggest: BTreeSet::new(),
             groups: Default::default(),
         }
     }
@@ -174,6 +188,7 @@ impl RoomService {
     pub fn remove_member(&mut self, actor: &str, user: &str) -> Result<u64, ServiceError> {
         self.room.remove(actor, user).map_err(ServiceError::Room)?;
         self.joined.remove(user);
+        self.posters.remove(user);
         let event = Event {
             cursor: self.log.head() + 1,
             actor: actor.to_string(),
@@ -211,16 +226,27 @@ impl RoomService {
         if self.rule_for(author).may_reply() { Ok(()) } else { Err(ServiceError::NotAllowed) }
     }
 
-    /// Who can write here, for `person` (task T521). The rule does not hold for admins and owners, nor for a service, which
-    /// is in a room only to post there.
+    /// Who can write here, for `person` (task T521). The rule does not hold for admins and owners, nor for whom they let
+    /// post (task T540), nor for a service, unless it may only suggest messages (task T555).
     pub(crate) fn rule_for(&self, person: &str) -> Rule {
-        let free = self.room.role(person).is_some_and(|role| role >= Role::Admin) || crewcraft_proto::service::name_of(person).is_some();
+        let leads = self.room.role(person).is_some_and(|role| role >= Role::Admin);
+        let service = crewcraft_proto::service::name_of(person).is_some() && !self.only_suggest.contains(person);
+        let free = leads || self.posters.contains(person) || service;
         Rule { posting: self.posting, free }
     }
 
-    /// Say who can write here (task T521). `room_details` decides who may.
+    /// Say who can write here (task T521). `room_details` decides who may. Once everyone can write nobody is let post any
+    /// more: a later rule starts without exceptions (task T540).
     pub(crate) fn set_posting(&mut self, posting: Posting) {
         self.posting = posting;
+        if posting == Posting::Everyone {
+            self.posters.clear();
+        }
+    }
+
+    /// Whether `person` is let post though only admins may (task T540), or is a service that may post (task T555).
+    pub(crate) fn is_poster(&self, person: &str) -> bool {
+        if crewcraft_proto::service::name_of(person).is_some() { !self.only_suggest.contains(person) } else { self.posters.contains(person) }
     }
 
     /// Whether `author` can take part here now: vote in a poll, and write what the room's rule lets them.
@@ -228,7 +254,7 @@ impl RoomService {
         if self.room.role(author).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(author) || self.is_read_only() {
+        if !self.room.can_post(author) || self.is_read_only() || self.only_suggest.contains(author) {
             return Err(ServiceError::NotAllowed);
         }
         Ok(())
@@ -282,7 +308,7 @@ impl RoomService {
 
     /// Whether nobody can write here: an imported archive room (task T350a), or one that its people archived (T509).
     pub fn is_read_only(&self) -> bool {
-        self.read_only || self.put_away
+        self.read_only || self.is_put_away()
     }
 
     /// Whether this is an archive room made by an import (task T350a), which can never be written in.
@@ -290,9 +316,19 @@ impl RoomService {
         self.read_only
     }
 
-    /// Whether the room's people archived it (task T509).
+    /// Whether the room's people archived it (task T509), or the team it is a channel of (task T538).
     pub fn is_put_away(&self) -> bool {
-        self.put_away
+        self.put_away || self.team_away
+    }
+
+    /// Whether it is archived with its team, and so until the team is restored.
+    pub(crate) fn is_away_with_team(&self) -> bool {
+        self.team_away
+    }
+
+    /// Archive the room with its team, or not any more. A channel that was archived on its own before stays so.
+    pub(crate) fn away_with_team(&mut self, away: bool) {
+        self.team_away = away;
     }
 
     /// Archive the room, or restore it (task T509). `room_details` decides who may.
@@ -343,11 +379,11 @@ impl RoomService {
 
     /// Add or take back `person`'s reaction to the imported message at `target` (task T350g); the person need not be a
     /// member. Only in an archive room, whose people cannot react themselves; the message must not be a deleted one.
-    pub(crate) fn import_react(&mut self, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+    pub(crate) fn import_react(&mut self, person: &str, target: u64, reaction: Reaction, on: bool) -> Result<u64, ServiceError> {
         if !self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        if crewcraft_proto::push::reaction_name(reaction).is_none() {
+        if !reaction.is_valid() {
             return Err(ServiceError::BadReaction);
         }
         if self.is_deleted(target) {
@@ -426,24 +462,52 @@ impl RoomService {
 
     /// Clear the target and every held revision in place, forget its reactions, and append `Deleted { target }`.
     fn redact(&mut self, actor: &str, target: u64) -> u64 {
+        self.clear(&[target]);
+        self.append_deleted(actor, target)
+    }
+
+    /// The server takes out the messages at `targets`, which are older than they are kept, and appends `Deleted` for the last
+    /// `told` of them (task T577). Returns the position the first of these events has, or would have.
+    pub(crate) fn take_out(&mut self, targets: &[u64], told: usize) -> u64 {
+        self.clear(targets);
+        let first = self.log.head() + 1;
+        for target in targets.iter().skip(targets.len().saturating_sub(told)) {
+            self.append_deleted(crate::import::ARCHIVE_OWNER, *target);
+        }
+        first
+    }
+
+    /// The position of the oldest event the log still has.
+    pub(crate) fn oldest_held(&self) -> u64 {
+        self.log.oldest().unwrap_or_default()
+    }
+
+    /// Clear `targets` and all their held revisions in place, and forget their reactions.
+    fn clear(&mut self, targets: &[u64]) {
+        let targets: HashSet<u64> = targets.iter().copied().collect();
         for (cursor, event) in self.log.events_mut() {
-            let redact = match event.kind {
-                EventKind::Posted => cursor == target,
-                EventKind::Edited { target: edited } => edited == target,
-                _ => false,
+            let of = match event.kind {
+                EventKind::Posted => cursor,
+                EventKind::Edited { target } => target,
+                _ => continue,
             };
-            if redact {
+            if targets.contains(&of) {
                 event.html.clear();
                 event.mentions.clear();
             }
         }
-        self.deleted.insert(target);
-        self.sent.remove(&target);
-        self.reactions.remove(&target);
-        if self.pinned == Some(target) {
-            self.pinned = None;
-            self.pin_body = None;
+        for target in targets {
+            self.deleted.insert(target);
+            self.sent.remove(&target);
+            self.reactions.remove(&target);
+            if self.pinned == Some(target) {
+                self.pinned = None;
+                self.pin_body = None;
+            }
         }
+    }
+
+    fn append_deleted(&mut self, actor: &str, target: u64) -> u64 {
         let new_event = Event {
             cursor: self.log.head() + 1,
             actor: actor.to_string(),
@@ -456,36 +520,44 @@ impl RoomService {
 
     /// Add (`on`) or take back the actor's `reaction` on the message posted at `target` (task T341a). Checks, in order: a
     /// non-member is `Room(NotMember)`; a member who cannot post (a Guest) is `NotAllowed`; a code outside
-    /// `push::REACTIONS` is `BadReaction`; the target must be a live `Posted` event (`NoSuchMessage`). Appends
+    /// `push::REACTIONS` is `BadReaction`; the target must be a live `Posted` event (`NoSuchMessage`); a message has at most
+    /// `reaction::MAX_KINDS` different reactions (`TooManyReactions`). Appends
     /// `Reacted { target, reaction, on }` even when it changes nothing (adding a reaction twice), so every request is
     /// answered with an event of its own.
-    pub fn react(&mut self, actor: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+    pub fn react(&mut self, actor: &str, target: u64, reaction: Reaction, on: bool) -> Result<u64, ServiceError> {
         self.check_reaction_access(actor, reaction)?;
         self.find_posted(target).ok_or(ServiceError::NoSuchMessage)?;
+        self.check_kinds(target, reaction, on)?;
         Ok(self.append_reaction(actor, target, reaction, on))
     }
 
     /// The durable caller resolved the optional live target from the complete current-message projection (T345).
-    pub(crate) fn react_validated(&mut self, actor: &str, target: Option<u64>, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+    pub(crate) fn react_validated(&mut self, actor: &str, target: Option<u64>, reaction: Reaction, on: bool) -> Result<u64, ServiceError> {
         self.check_reaction_access(actor, reaction)?;
         let target = target.ok_or(ServiceError::NoSuchMessage)?;
+        self.check_kinds(target, reaction, on)?;
         Ok(self.append_reaction(actor, target, reaction, on))
     }
 
-    fn check_reaction_access(&self, actor: &str, reaction: u8) -> Result<(), ServiceError> {
+    fn check_kinds(&self, target: u64, reaction: Reaction, on: bool) -> Result<(), ServiceError> {
+        let full = self.reactions.get(&target).is_some_and(|kinds| kinds.len() >= MAX_KINDS && !kinds.contains_key(&reaction));
+        if on && full { Err(ServiceError::TooManyReactions) } else { Ok(()) }
+    }
+
+    fn check_reaction_access(&self, actor: &str, reaction: Reaction) -> Result<(), ServiceError> {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
         if !self.room.can_post(actor) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
-        if crewcraft_proto::push::reaction_name(reaction).is_none() {
+        if !reaction.is_valid() {
             return Err(ServiceError::BadReaction);
         }
         Ok(())
     }
 
-    fn append_reaction(&mut self, actor: &str, target: u64, reaction: u8, on: bool) -> u64 {
+    fn append_reaction(&mut self, actor: &str, target: u64, reaction: Reaction, on: bool) -> u64 {
         let people = self.reactions.entry(target).or_default();
         if on {
             people.entry(reaction).or_default().insert(actor.to_string());
@@ -568,14 +640,24 @@ impl RoomService {
             MemberChange::MakeMember => self.room.may_set_role(actor, person, Role::Member),
             MemberChange::MakeAdmin => self.room.may_set_role(actor, person, Role::Admin),
             MemberChange::MakeOwner => self.room.may_set_role(actor, person, Role::Owner),
+            // Who may, and in which rooms, is `members`'s to say. Of a service it can be said whatever its role, and before it is
+            // in the room.
+            MemberChange::AllowPosts | MemberChange::StopPosts if crewcraft_proto::service::name_of(person).is_some() => Ok(()),
+            // Only a member needs it, and a guest never posts.
+            MemberChange::AllowPosts | MemberChange::StopPosts => match self.room.role(person) {
+                Some(Role::Member) => Ok(()),
+                Some(_) => Err(RoomError::Forbidden),
+                None => Err(RoomError::NotMember),
+            },
         }
     }
 
     /// Make `change` to `person` as `actor`, by the roles' rules, and append the one line that says so, whose words are
     /// `text` (task T319a). Unlike `add_member` and `remove_member` this makes no `Joined` or `Left` event: the line is
     /// the change's only event, so the room's cursor moves by one. Someone added is shown the room again if they had
-    /// hidden it. A line never counts as unread.
-    pub(crate) fn change_member(&mut self, actor: &str, person: &str, change: MemberChange, text: &str) -> Result<u64, ServiceError> {
+    /// hidden it. A line never counts as unread. The line is by `by`, who is `actor` but when an administrator of the server
+    /// makes the change (task T574).
+    pub(crate) fn change_member(&mut self, actor: &str, by: &str, person: &str, change: MemberChange, text: &str) -> Result<u64, ServiceError> {
         self.may_change_member(actor, person, change).map_err(ServiceError::Room)?;
         let done = match change {
             MemberChange::Add => self.room.add(actor, person, Role::Member),
@@ -583,11 +665,27 @@ impl RoomService {
             MemberChange::MakeMember => self.room.set_role(actor, person, Role::Member),
             MemberChange::MakeAdmin => self.room.set_role(actor, person, Role::Admin),
             MemberChange::MakeOwner => self.room.set_role(actor, person, Role::Owner),
+            MemberChange::AllowPosts if crewcraft_proto::service::name_of(person).is_some() => {
+                self.only_suggest.remove(person);
+                Ok(())
+            }
+            MemberChange::StopPosts if crewcraft_proto::service::name_of(person).is_some() => {
+                self.only_suggest.insert(person.to_owned());
+                Ok(())
+            }
+            MemberChange::AllowPosts => {
+                self.posters.insert(person.to_owned());
+                Ok(())
+            }
+            MemberChange::StopPosts => {
+                self.posters.remove(person);
+                Ok(())
+            }
         };
         done.map_err(ServiceError::Room)?;
         let event = Event {
             cursor: self.log.head() + 1,
-            actor: actor.to_owned(),
+            actor: by.to_owned(),
             kind: EventKind::RoomLine,
             html: crate::render::escape_html(text),
             mentions: Vec::new(),
@@ -600,10 +698,33 @@ impl RoomService {
             }
             MemberChange::Remove => {
                 self.joined.remove(person);
+                self.posters.remove(person);
             }
-            MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {}
+            // Whoever stops being an admin is a member like the others.
+            MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {
+                self.posters.remove(person);
+            }
+            MemberChange::AllowPosts | MemberChange::StopPosts => {}
         }
         Ok(cursor)
+    }
+
+    /// Give this channel the `people` of its team (task T533): whoever is not among them is out of it, but for service
+    /// accounts. The room says nothing of it, as the team's General room does. Someone new to it joins at its head, and is
+    /// shown it if they had hidden it.
+    pub(crate) fn copy_people(&mut self, people: &BTreeMap<String, Role>) {
+        self.room.copy(people, |member| crate::service::name_of(member).is_some());
+        self.joined.retain(|person, _| self.room.role(person).is_some());
+        self.posters.retain(|person| self.room.role(person) == Some(Role::Member));
+        let head = self.log.head();
+        for person in people.keys().filter(|person| !self.joined.contains_key(*person)).cloned().collect::<Vec<_>>() {
+            if let Some((settings, revision)) = self.settings.get_mut(&person) {
+                let shown = settings.with(RoomSetting::Hidden, false);
+                *revision = revision.saturating_add(u64::from(shown != *settings));
+                *settings = shown;
+            }
+            self.joined.insert(person, head);
+        }
     }
 
     /// Who reacted to the message at `target` (task T341a); empty when no one has.
@@ -612,7 +733,7 @@ impl RoomService {
     }
 
     /// Borrow individual sorted reaction edges so bounded recovery never clones an unbounded reactor set (T345).
-    pub(crate) fn reaction_edges(&self, target: u64) -> impl Iterator<Item = (u8, &str)> {
+    pub(crate) fn reaction_edges(&self, target: u64) -> impl Iterator<Item = (Reaction, &str)> {
         self.reactions
             .get(&target)
             .into_iter()
@@ -692,6 +813,13 @@ impl RoomService {
     /// Whether this cursor was redacted, including an imported deletion (task T343).
     pub(crate) fn is_deleted(&self, target: u64) -> bool {
         self.deleted.contains(&target)
+    }
+
+    /// The numbers of the messages that were deleted, the oldest first (task T576).
+    pub(crate) fn deleted_messages(&self) -> Vec<u64> {
+        let mut deleted: Vec<u64> = self.deleted.iter().copied().collect();
+        deleted.sort_unstable();
+        deleted
     }
 
     /// The events after `cursor` (as `EventLog::since`), for members only (`Room(NotMember)` otherwise).
@@ -876,16 +1004,16 @@ mod pins_saved_tests {
         let old = room.post("owner", "old").unwrap();
         room.add_member("owner", "member", Role::Member).unwrap();
         room.add_member("owner", "guest", Role::Guest).unwrap();
-        assert_eq!(room.react("member", old, 1, true), Err(ServiceError::NoSuchMessage));
-        room.react_validated("member", Some(old), 1, true).unwrap();
-        assert!(room.reactions(old).get(&1).is_some_and(|people| people.contains("member")));
-        assert_eq!(room.react_validated("outsider", None, 0, true), Err(ServiceError::Room(RoomError::NotMember)));
-        assert_eq!(room.react_validated("guest", None, 0, true), Err(ServiceError::NotAllowed));
-        assert_eq!(room.react_validated("member", None, 0, true), Err(ServiceError::BadReaction));
-        assert_eq!(room.react_validated("member", None, 1, true), Err(ServiceError::NoSuchMessage));
+        assert_eq!(room.react("member", old, 1.into(), true), Err(ServiceError::NoSuchMessage));
+        room.react_validated("member", Some(old), 1.into(), true).unwrap();
+        assert!(room.reactions(old).get(&1.into()).is_some_and(|people| people.contains("member")));
+        assert_eq!(room.react_validated("outsider", None, 0.into(), true), Err(ServiceError::Room(RoomError::NotMember)));
+        assert_eq!(room.react_validated("guest", None, 0.into(), true), Err(ServiceError::NotAllowed));
+        assert_eq!(room.react_validated("member", None, 0.into(), true), Err(ServiceError::BadReaction));
+        assert_eq!(room.react_validated("member", None, 1.into(), true), Err(ServiceError::NoSuchMessage));
         room.set_read_only();
-        assert_eq!(room.react_validated("member", Some(old), 1, false), Err(ServiceError::NotAllowed));
-        assert!(room.reactions(old).get(&1).is_some_and(|people| people.contains("member")));
+        assert_eq!(room.react_validated("member", Some(old), 1.into(), false), Err(ServiceError::NotAllowed));
+        assert!(room.reactions(old).get(&1.into()).is_some_and(|people| people.contains("member")));
     }
 
     #[test]
@@ -923,5 +1051,19 @@ mod pins_saved_tests {
         assert!(html.contains("current text"));
         room.delete_validated("owner", old, "owner").unwrap();
         assert_eq!(room.pinned(), None);
+    }
+
+    #[test]
+    fn many_messages_that_go_push_out_none_that_is_new() {
+        let mut room = RoomService::new("owner", 6);
+        let old: Vec<u64> = (0..8).map(|n| room.post("owner", &format!("old {n}")).unwrap()).collect();
+        let new = [room.post("owner", "new").unwrap(), room.post("owner", "newer").unwrap()];
+        let told = old.iter().filter(|cursor| **cursor >= room.oldest_held()).count();
+        assert!((1..old.len()).contains(&told));
+        let first = room.take_out(&old, told);
+        assert_eq!(first, new[1] + 1);
+        assert_eq!(room.head(), new[1] + told as u64);
+        assert!(new.iter().all(|cursor| room.find_posted(*cursor).is_some()));
+        assert!(old.iter().all(|cursor| room.is_deleted(*cursor)));
     }
 }

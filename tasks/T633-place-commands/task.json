@@ -1,0 +1,22 @@
+{
+  "id": "T633-place-commands",
+  "title": "The command-line chat goes from room to room",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/place_commands.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t633_place_commands.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t633_place_commands",
+  "depends_on": [
+    "T533-teams"
+  ],
+  "spec": "Every feature works without the window (AGENTS.md rule 14), but the command-line chat stayed in the room it was started in, and could not list the person's rooms or start new ones. New commands: `rooms` lists the rooms with their names, and says which are direct messages and the person's own notes; `go <room>` goes to a listed one; `room new <name> [| <address>, <address>...]` makes a group room, `direct <address>` opens the direct message with somebody and `notes` the person's own notes, and the chat goes on in it. A room that is not in the list, a person who is not on the server, a name that cannot be used and a daily limit are refused in words, and then the chat stays where it is. No new request.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

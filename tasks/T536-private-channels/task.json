@@ -1,0 +1,45 @@
+{
+  "id": "T536-private-channels",
+  "title": "Private channels: for part of a team",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/room_admin.rs",
+    "apps/crewcraft-server/tests/t533_team_commands.rs",
+    "apps/crewcraft-server/tests/t534_teams_app.rs",
+    "apps/crewcraft/src/team_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/src/room_list.rs",
+    "crates/desktop-ui/tests/t534_teams_window.rs",
+    "crates/desktop-ui/tests/t536_private_channels_window.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/teams.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/leaving.rs",
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/teams.rs",
+    "crates/server-core/tests/t533_teams.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "crates/server-core/tests/t536_private_channels.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t536_private_channels",
+  "depends_on": [
+    "T319b-members-pane",
+    "T507-room-admin",
+    "T533-teams",
+    "T534-teams-window"
+  ],
+  "spec": "A team has private channels too (REQUIREMENTS 2.2). An owner or an admin of the team makes one, in the app, with 'channel private <name>' or over the wire, and is its only person and owner at first. Its people and roles are its own and are changed there as in any room, but only people of the team can be put in it; a service account can too. Nobody else is told of it: General does not say that it was made, and room lists and the teams frame have it for its people only; just its name is taken in the team. Whoever leaves the team, or is taken out of it, is out of the private channel at once, with their call, guest links and activity there, and is not back in it when they are back in the team. When its last owner goes that way, the first admin by address, otherwise the first member, is its owner and the channel says so; a guest never is. An operator who takes a person out of every room hands their private channels to the successor they named. All of it is the same after a restart. The app's form for a channel asks who is in it, everyone or only the people one adds; the room list says 'private' after the name; the Members pane says who can be added, and a refusal names the team to add them to first. By keyboard and by screen reader, on a wide window and a phone.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

@@ -80,12 +80,12 @@ fn a_version_the_server_no_longer_accepts_shows_only_how_to_update() {
         assert!(h.get_by_label("Update").is_focused());
         press(&mut h, Key::Enter);
         assert_eq!(opened(&mut h), [LINK]);
-        assert!(says(&h, "opens in your browser"));
+        assert!(says(&h, "The page to get it opens"));
         h.run();
         assert!(opened(&mut h).is_empty());
         // A page that did not open is not said to have opened.
         apply(&mut h, Update::Failed("The page could not be opened.".into()));
-        assert!(says(&h, "could not be opened") && !says(&h, "opens in your browser"));
+        assert!(says(&h, "could not be opened") && !says(&h, "The page to get it opens"));
 
         // What was typed and not sent can be taken along.
         press(&mut h, Key::Tab);
@@ -129,6 +129,19 @@ fn a_call_is_not_interrupted() {
     // It cannot be put off.
     assert!(h.query_by_label("Later").is_none());
     apply(&mut h, Update::InCall { room: ROOM.into(), call: None, reason: None });
+    assert!(h.state().must_update());
+    h.get_by_label(HEADING);
+}
+
+#[test]
+fn files_on_their_way_are_not_interrupted() {
+    let mut h = chat(PHONE);
+    let file = crewcraft_ui_model::Transfer { id: 3, name: "plan.pdf".into(), saving: false, percent: Some(40) };
+    apply(&mut h, Update::Transfers(vec![file]));
+    apply(&mut h, newer(true, "2026.12.26"));
+    assert!(!h.state().must_update());
+    assert!(says(&h, "Your files get through first"));
+    apply(&mut h, Update::Transfers(Vec::new()));
     assert!(h.state().must_update());
     h.get_by_label(HEADING);
 }

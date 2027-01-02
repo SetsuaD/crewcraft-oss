@@ -6,17 +6,19 @@
 //! may leave. They are also taken out of the named groups (`people_groups`).
 
 use crewcraft_proto::members::{Changes, MemberChange};
+use crewcraft_proto::teams::ChannelKind;
 
 use crate::durable::{DurableError, DurableServer};
 use crate::members::{self, changes_of};
 use crate::new_room::People;
 use crate::op::Op;
 use crate::room::Role;
+use crate::teams;
 
 /// What `leave_every_room` did, or would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Left {
-    /// Rooms the person was taken out of.
+    /// Rooms the person was taken out of. A team is one of them, whatever its channels but the private ones, which count.
     pub rooms: usize,
     /// Of those, the rooms that got another owner, with that person's address.
     pub handed: Vec<(String, String)>,
@@ -29,7 +31,8 @@ pub struct Left {
 impl DurableServer {
     /// Take `person` out of every room whose people can change. A room that would be left without an owner among `known`
     /// first gets one: `successor` when they are a member there, otherwise an admin, otherwise a member, the first by
-    /// address. A guest never becomes an owner. With `dry_run` nothing changes. `person` need not be one of `known`.
+    /// address. A guest never becomes an owner. A private channel nobody else can own is left with the team, and then has whom
+    /// `teams::follow` leaves in it. With `dry_run` nothing changes. `person` need not be one of `known`.
     pub fn leave_every_room(
         &mut self,
         person: &str,
@@ -40,7 +43,15 @@ impl DurableServer {
     ) -> Result<Left, DurableError> {
         self.check_alive()?;
         let mut left = Left::default();
-        for slug in self.server.rooms_of(person).into_iter().map(|room| room.slug) {
+        let mut rooms: Vec<String> = self.server.rooms_of(person).into_iter().map(|room| room.slug).collect();
+        // Private channels before the teams, which take the person out of them too (task T536).
+        rooms.sort_by_key(|slug| teams::kind_of(&self.server, slug) != Some(ChannelKind::Private));
+        for slug in rooms {
+            // Whoever leaves a team's General room, which is one of these rooms too, leaves its channels (task T533).
+            let kind = teams::kind_of(&self.server, &slug);
+            if kind == Some(ChannelKind::Whole) {
+                continue;
+            }
             let changes = changes_of(&self.server, &slug);
             if changes == Changes::Fixed {
                 left.conversations += 1;
@@ -57,13 +68,13 @@ impl DurableServer {
                 next = named.next().or_else(|| may_own(Role::Admin).min()).or_else(|| may_own(Role::Member).min()).cloned();
                 // A room that was a direct message keeps its roles, and so its owner.
                 if next.is_none() || changes == Changes::RemovalOnly {
-                    left.kept.push(slug);
+                    left.kept.extend((kind != Some(ChannelKind::Private)).then_some(slug));
                     continue;
                 }
             }
             left.rooms += 1;
             if !dry_run {
-                self.close_guest_links_of(&slug, person, person, now_ms)?;
+                self.close_guest_links_with(&slug, person, person, now_ms)?;
                 if let Some(next) = &next {
                     self.change_and_record(&slug, person, next, MemberChange::MakeOwner, now_ms)?;
                 }
@@ -79,8 +90,17 @@ impl DurableServer {
         Ok(left)
     }
 
-    fn change_and_record(&mut self, slug: &str, actor: &str, person: &str, change: MemberChange, now_ms: u64) -> Result<(), DurableError> {
-        members::apply(&mut self.server, slug, actor, person, change).map_err(DurableError::Server)?;
-        self.record(&Op::Member { slug: slug.to_owned(), actor: actor.to_owned(), person: person.to_owned(), change, now_ms })
+    /// Make a change to who is in a room, or what they may do there, and record it. The cursor of its line.
+    pub(crate) fn change_and_record(
+        &mut self,
+        slug: &str,
+        actor: &str,
+        person: &str,
+        change: MemberChange,
+        now_ms: u64,
+    ) -> Result<u64, DurableError> {
+        let cursor = members::apply(&mut self.server, slug, actor, person, change).map_err(DurableError::Server)?;
+        self.record(&Op::Member { slug: slug.to_owned(), actor: actor.to_owned(), person: person.to_owned(), change, now_ms })?;
+        Ok(cursor)
     }
 }

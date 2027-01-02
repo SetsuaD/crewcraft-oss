@@ -1,0 +1,26 @@
+{
+  "id": "T535-posts-with-replies",
+  "title": "A channel reads as posts with their replies",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/posts.rs",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t535_posts_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t535_posts_window",
+  "depends_on": [
+    "T340b-threads-app",
+    "T407-keyboard-panels",
+    "T516-thread-actions",
+    "T521-who-can-write",
+    "T534-teams-window"
+  ],
+  "spec": "A team's channel in the window reads as posts (REQUIREMENTS 2.2 'Channels show posts with threaded replies'), on a wide window and a phone, by keyboard and by screen reader. Every post stands on the left over the whole width, one's own too, under a line with who wrote it and when, also when the same person wrote the one before. Under it, further in: 'All 5 replies' when there are more than the three shown, the latest three replies in their order, drawn and acted on like any message, and a Reply button for whoever may reply. Both buttons open the post's thread, name the post's author to a screen reader, keep the keyboard when a reply comes in above them, and get it back when the thread closes. A reply is not quoted in a post of its own. A reply whose post is not loaded stays where it is with View thread. Posts stay in the order they were written; a new reply does not move its post. The thread pane of a channel names every reply's author. The message box says 'Start a post'. A room of no team is unchanged.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

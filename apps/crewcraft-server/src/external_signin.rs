@@ -307,7 +307,7 @@ impl ExternalEnrollment for ExternalSignIn {
 
     fn verify(&self, bootstrap_pub: &[u8; 32], code: &str, verifier: &str, redirect_uri: &str, now_ms: u64) -> Option<VerifiedIdentity> {
         let identity = self.verify_enrollment(*bootstrap_pub, code, verifier, redirect_uri, now_ms).ok()?;
-        Some(VerifiedIdentity { issuer: identity.issuer, subject: identity.subject, email: identity.email })
+        Some(VerifiedIdentity { issuer: identity.issuer, subject: identity.subject, email: identity.email, email_verified: identity.email_verified })
     }
 }
 

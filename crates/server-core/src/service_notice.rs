@@ -67,7 +67,8 @@ pub enum NoticeError {
     NoSuchPerson,
     /// The service has `MAX_NOTICE_ROOMS` rooms for this person, none of them with this name.
     TooManyRooms,
-    /// The person took the service out of the room.
+    /// The person took the service out of the room. For a direct message, also: people may not write to the service, so
+    /// it does not write to them either (task T552).
     TakenOut,
     /// The message was refused, or the journal failed (the server is then poisoned).
     Post(ServicePostError),

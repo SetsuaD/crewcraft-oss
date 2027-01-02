@@ -11,6 +11,7 @@
 //! and the tray still show what is unread.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crewcraft_desktop_ui::Notification;
@@ -22,6 +23,13 @@ const WINDOWS_APP_ID: &str = "CrewCraft.Desktop";
 const DESKTOP_ENTRY: &str = "crewcraft";
 /// How long closing the app waits for its notifications to be taken down.
 const CLOSING: Duration = Duration::from_secs(1);
+
+/// The app's icon as a file in its data `folder`, for Windows, which reads the picture of a notification from a file. None when
+/// it cannot be written.
+fn icon_file(folder: &Path) -> Option<PathBuf> {
+    let (path, icon) = (folder.join("notification-icon.png"), include_bytes!("../../../assets/icon/crewcraft.png"));
+    if std::fs::read(&path).is_ok_and(|there| there == icon) || std::fs::write(&path, icon).is_ok() { Some(path) } else { None }
+}
 
 pub struct Notices {
     wake: Wake,
@@ -59,7 +67,8 @@ impl Notices {
             self.slot = if cfg!(any(target_os = "android", target_os = "ios", target_os = "macos")) {
                 Slot::Unavailable
             } else {
-                let app = App { name: "CrewCraft".to_owned(), id: WINDOWS_APP_ID.to_owned(), desktop_entry: DESKTOP_ENTRY.to_owned() };
+                let icon = if cfg!(windows) { crate::app::data_dir().and_then(|folder| icon_file(&folder)) } else { None };
+                let app = App { name: "CrewCraft".to_owned(), id: WINDOWS_APP_ID.to_owned(), icon, desktop_entry: DESKTOP_ENTRY.to_owned() };
                 Slot::Running(Notifier::start(app, self.wake.clone()))
             };
         }

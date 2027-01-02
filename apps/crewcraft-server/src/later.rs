@@ -1,9 +1,8 @@
-//! Sending the messages whose time has come (task T487) and removing files nobody posted (task T530), while the server
-//! runs.
+//! Sending the messages whose time has come (task T487), removing files nobody posted (task T530), emptying the bins of the
+//! libraries (task T541) and removing messages older than they are kept (task T577), while the server runs.
 //!
-//! Owns: how often it looks. What waits, and how one is sent, is `crewcraft_server_core::later`, and which files go is
-//! `unposted` there. Run on a thread of its own
-//! by `lab_runtime`.
+//! Owns: how often it looks. What waits, and how one is sent, is `crewcraft_server_core::later`; which files go is
+//! `unposted` and `library` there, which messages `keeping`. Run on a thread of its own by `lab_runtime`.
 
 use std::sync::Mutex;
 use std::thread;
@@ -11,6 +10,9 @@ use std::time::Duration;
 
 use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::durable::DurableServer;
+
+use crate::audit_file::Audit;
+use crate::keeping_admin;
 
 /// How often the server looks for messages to send.
 const EVERY: Duration = Duration::from_millis(500);
@@ -22,6 +24,7 @@ pub(crate) fn run(
     accounts: &Mutex<AccountStore>,
     rooms: &Mutex<DurableServer>,
     authorizer: bool,
+    audit: &Audit,
     now_ms: &dyn Fn() -> u64,
 ) {
     while !stopped() {
@@ -35,6 +38,8 @@ pub(crate) fn run(
         }
         let Ok(mut rooms) = rooms.lock() else { return };
         let _ = rooms.drop_unposted(now_ms());
+        let _ = rooms.empty_bins(now_ms());
+        keeping_admin::remove_old(&mut rooms, audit, now_ms());
         drop(rooms);
         thread::sleep(EVERY);
     }

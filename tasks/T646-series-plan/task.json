@@ -1,0 +1,47 @@
+{
+  "id": "T646-series-plan",
+  "title": "A series of meetings goes on differently from one of them on",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t646_series_plan_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/meeting_file.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/invitation.rs",
+    "crates/client-core/src/invitation/ics.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/later.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/meeting_series.rs",
+    "crates/desktop-ui/tests/t646_series_plan_window.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/series.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/series.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t646_series_plan.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t646_series_plan",
+  "depends_on": [
+    "T569-recurring-meetings",
+    "T532-meeting-file"
+  ],
+  "spec": "From one meeting of a series on, there can be one more or less often, or until another day (REQUIREMENTS 2.5, docs/MEETINGS.md). The app works out which of the meetings stay, which are cancelled and when there are new ones; act 6 of request 123 does all of it or nothing, with the checks of a change, a cancellation and a new series, and only with more::SERIES_PLANS. The new ones belong to the same series and are called by whoever called the others; the room gets one line and the journal one meeting record (kind 11). What follows a meeting is what begins after it, whatever its number. As often as before, only the end changes: one that was moved stays and one that was cancelled does not come back. The form shows how often and until when as it is, and says what comes of a change before it is saved; the last of a series can go on. Those to come can be saved as one calendar file with an entry for each. The command line does it with meeting repeat-following and meeting file-following.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/series.rs",
+    "crates/server-core/src/series.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/desktop-ui/src/meeting_series.rs"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "T549-library-tree",
+  "title": "Libraries as folders of the computer, from the command line",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-server/Cargo.toml",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/library_commands.rs",
+    "apps/crewcraft/src/library_tree.rs",
+    "apps/crewcraft/src/main.rs",
+    "crates/dav/src/lib.rs",
+    "crates/dav/src/server.rs",
+    "docs/FILES.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t549_library_tree.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t549_library_tree",
+  "depends_on": [
+    "T548-dav-server"
+  ],
+  "spec": "`library open` shows the libraries of all rooms the person is in as folders of their computer (REQUIREMENTS 2.14, other tools) until Enter is pressed: `crewcraft_dav` serves them on 127.0.0.1, and each step is done over the app's own session, a part of a file at a time. A folder per room that is not archived, named as in the app, a channel's with its team's name, the notes room's \"Your files\", and no two the same. Saving over a document makes its next version, and is refused when somebody saved another one since a program of this computer read it. Moving within a room keeps versions; to another room the newest one goes. Changes wait while the server says that it was too much at once.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/library_tree.rs",
+    "crates/dav/src/tree.rs",
+    "docs/FILES.md"
+  ]
+}

@@ -6,7 +6,7 @@
 
 use crewcraft_client_core::look_into::{Ask, Page, SomeMessage, SomeRoom};
 use crewcraft_ui_model::Command;
-use egui::{Align, Align2, Button, Id, Key, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
+use egui::{Align, Align2, Button, Id, Key, Label, RichText, ScrollArea, Sense, Ui, vec2};
 
 use crate::new_room::part;
 use crate::{Action, MAX_SEARCH_BYTES, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, author_text, focus_if, live_label, shown_time};
@@ -33,6 +33,8 @@ struct Reading {
 pub(crate) struct LookInto {
     /// Whether the server lets moderators do this.
     pub(crate) offered: bool,
+    /// Whether a service may read rooms it is not in.
+    pub(crate) service_looks: bool,
     pub(crate) open: bool,
     opener: Option<Id>,
     words: String,
@@ -124,6 +126,13 @@ impl Window {
         ui.add(Label::new(RichText::new(note).weak()).wrap());
     }
 
+    /// What everybody can read under the members of a room that is no direct message, while a service can read it without
+    /// being in it (task T554).
+    pub(crate) fn service_looks_note(ui: &mut Ui) {
+        let note = "A service of this server can also read this room without being in it. The audit log has that too.";
+        ui.add(Label::new(RichText::new(note).weak()).wrap());
+    }
+
     /// The dialog, over whatever the window shows. Esc goes back from a room to the list, then closes it.
     pub(crate) fn look_into_ui(&mut self, ui: &mut Ui) {
         if !self.look_into.open {
@@ -197,7 +206,7 @@ fn rooms_ui(ui: &mut Ui, form: &mut LookInto, clock: Option<crate::Clock>, heigh
     let label = ui.label("Part of a room's name, or of a person's address (optional)");
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 110.0).max(80.0);
-        let words = TextEdit::singleline(&mut form.words).char_limit(MAX_SEARCH_BYTES / 4).desired_width(width);
+        let words = crate::one_line(&mut form.words).char_limit(MAX_SEARCH_BYTES / 4).desired_width(width);
         let words = ui.add(words).labelled_by(label.id);
         focus_if(&mut form.focus_to, Focus::Words, &words);
         let enter = words.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));

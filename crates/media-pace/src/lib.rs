@@ -7,14 +7,17 @@
 //! and for a while after that everything leaves slowly enough that there is time to ask for the next.
 //!
 //! Used by `crewcraft-call-media` (what an app sends) and `crewcraft-media` (what the media server sends to each
-//! participant). It knows no sockets and no clock: the caller sends what [`Pace::take`] gives and says what time it is.
+//! participant). It knows no sockets and no clock: the caller sends what [`Pace::take`] gives and says what time it is. Beside it,
+//! [`Framed`] is how both of them carry a session's datagrams over a TCP connection.
 
 mod flow;
+mod framed;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 pub use flow::{Flow, Report};
+pub use framed::Framed;
 
 /// What may leave at once, in time: callers look at the clock every few milliseconds.
 const AHEAD: Duration = Duration::from_millis(10);
@@ -52,6 +55,9 @@ pub fn is_picture(datagram: &[u8], voice: Option<u8>) -> bool {
 pub fn is_again(datagram: &[u8], again: Option<u8>) -> bool {
     datagram.get(1).is_some_and(|second| Some(second & 0x7f) == again)
 }
+
+/// What the mark that a picture is shown begins with (`crewcraft-call-crypto`). It is for those who do not get the picture.
+pub const MARK: u8 = 3;
 
 impl<T> Pace<T> {
     pub fn new(bytes_per_second: u32) -> Self {

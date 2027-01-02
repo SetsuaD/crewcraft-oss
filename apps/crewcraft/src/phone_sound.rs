@@ -8,6 +8,7 @@
 //! Called by: `app::Controller` (which makes the devices) and `call_sound` (which uses them). Implemented by: `ios`
 //! (iPhone) and `crewcraft-android`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,21 @@ use crate::call_pictures::CallCamera;
 use crate::call_sound::{CallDevices, CallMicrophone, CallSpeaker};
 
 /// For the Android app, which alone knows these things.
-pub use crewcraft_video::{app_behind, phone_turned};
+pub use crewcraft_video::phone_turned;
+
+/// Whether another app is in front of this one, as the phone said last.
+static BEHIND: AtomicBool = AtomicBool::new(false);
+
+/// Android: another app is in front from now on, or this one again. The camera of a call waits meanwhile, and a voice
+/// message ends, because Android gives the microphone only to an app in front, or in a call.
+pub fn app_behind(behind: bool) {
+    BEHIND.store(behind, Ordering::Relaxed);
+    crewcraft_video::app_behind(behind);
+}
+
+pub(crate) fn behind() -> bool {
+    BEHIND.load(Ordering::Relaxed)
+}
 
 /// How long a phone needs at most to show a question after it was told to.
 const SHOWS: Duration = Duration::from_secs(2);
@@ -72,6 +87,10 @@ pub enum Wanted {
 pub trait PhoneSound: Send + Sync {
     /// The app is in a call from now on, or no longer.
     fn in_call(&self, on: bool);
+    /// A voice message is recorded from now on, or no longer (task T567).
+    fn recording(&self, on: bool) {
+        self.in_call(on);
+    }
     /// Whether the person lets the app use the microphone. When they were never asked and `ask` is set, the phone asks
     /// them now; the answer is seen by a later call.
     fn may_listen(&self, ask: bool) -> bool;
@@ -89,6 +108,7 @@ pub trait PhoneSound: Send + Sync {
 struct Now {
     /// Calls that have sound: for a moment two, when one is left for another.
     calls: usize,
+    records: bool,
     asked: bool,
     asked_to_see: bool,
 }
@@ -152,6 +172,17 @@ impl CallDevices for PhoneDevices {
         }
         if now.calls == usize::from(on) {
             self.phone.in_call(on);
+        }
+    }
+
+    /// During a call the phone knows all it needs already.
+    fn recording(&self, on: bool) {
+        let mut now = self.now();
+        if on {
+            now.asked = false;
+        }
+        if std::mem::replace(&mut now.records, on) != on && now.calls == 0 {
+            self.phone.recording(on);
         }
     }
 

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crewcraft_proto::message::MAX_NAME;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_HITS, MAX_SAVED_PAGE, MAX_SNIPPET, SavedMessage, SavedPage, SearchHit};
 use crewcraft_proto::room_settings::RoomSetting;
 use crewcraft_proto::sections::Section;
@@ -43,20 +44,20 @@ pub enum DurableError {
     Poisoned,
 }
 
-/// What a quote reply is about (`DurableServer::add_post`).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Quoting<'a> {
+/// What a post is besides its text and its files (`DurableServer::add_post`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Making<'a> {
     /// The cursor of the message it quotes.
-    pub(crate) of: u64,
-    /// The key a service account made it for, which has no files then (task T622a).
+    pub(crate) quoted: Option<u64>,
+    /// The key a service account made it for: a reply without files (task T622a), or a message with files (task T635).
     pub(crate) key: Option<&'a str>,
 }
 
 pub struct DurableServer {
     pub(crate) server: Server,
     pub(crate) activity: Activity,
-    journal: Journal,
-    poisoned: bool,
+    pub(crate) journal: Journal,
+    pub(crate) poisoned: bool,
     /// Every message's searchable text, by room (task T320a).
     pub(crate) search: RoomSearch,
     /// The authoritative current bodies and authors, including messages outside the bounded room log (task T343).
@@ -104,8 +105,16 @@ pub struct DurableServer {
     pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
     /// Which room each service account has for each record of another system (task T494).
     pub(crate) linked_rooms: crate::linked_room::LinkedRooms,
+    /// The folders and documents of each room (task T541).
+    pub(crate) libraries: crate::library::Libraries,
     /// Which rooms each service account may read, and what was written there since (task T622a).
     pub(crate) service_reads: crate::service_reads::ServiceReads,
+    /// How long messages are kept, and what is held (task T577).
+    pub(crate) keeping: crate::keeping::Keeping,
+    /// What the organization does not let everybody do (task T656).
+    pub(crate) rules: crate::rules::Rules,
+    /// How the sound of calls was, day by day (task T580).
+    pub(crate) call_reports: crate::call_reports::CallReports,
     /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
     pub(crate) moderated: Vec<Moderated>,
     /// What moderators read and `take_looked` has not returned yet (task T495).
@@ -130,9 +139,15 @@ pub enum Moderation {
     ReadVersions,
     /// Closed the reports of it, and left it (task T486).
     ClosedReport,
+    /// Made, ended or opened a link to a document, or saved a version of it by one (task T544). `target` is then the
+    /// document's number in the library of the room, and `author` who made the link.
+    MadeLink,
+    EndedLink,
+    OpenedLink,
+    SavedByLink,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CurrentMessage {
     pub(crate) author: String,
     pub(crate) html: String,
@@ -276,6 +291,16 @@ impl DurableServer {
     /// is `Corrupt { index }`. A journal that is damaged before its last record is `JournalError::Damaged`, unchanged.
     pub fn open(path: &Path) -> Result<Self, DurableError> {
         let (journal, records) = Journal::open(path).map_err(DurableError::Journal)?;
+        Self::replayed(journal, &records, &mut |_, _, _| {})
+    }
+
+    /// The server that `records`, all that `journal` has, make. `watch` sees each one before it changes anything, with what
+    /// there is then (task T578).
+    pub(crate) fn replayed(
+        journal: Journal,
+        records: &[Vec<u8>],
+        watch: &mut dyn FnMut(&Op, &Server, &crate::import::Imports),
+    ) -> Result<Self, DurableError> {
         let mut server = Server::new();
         let mut search = RoomSearch::new();
         let mut previews = HashMap::new();
@@ -297,12 +322,17 @@ impl DurableServer {
         let mut service_posts = crate::service_post::ServicePosts::default();
         let mut notice_rooms = crate::service_notice::NoticeRooms::default();
         let mut linked_rooms = crate::linked_room::LinkedRooms::default();
+        let mut libraries = crate::library::Libraries::default();
         let mut service_reads = crate::service_reads::ServiceReads::default();
+        let mut keeping = crate::keeping::Keeping::default();
+        let mut rules = crate::rules::Rules::default();
+        let mut call_reports = crate::call_reports::CallReports::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
+            watch(&op, &server, &imports);
             // A message that waited for its time is a post from here on, and waits no more (task T487).
             let op = if let Op::SentLater { number, post } = op {
-                server.later.end(number);
+                server.later.sent(number);
                 *post
             } else {
                 op
@@ -327,7 +357,7 @@ impl DurableServer {
                 op
             };
             // A service account's post is a post from here on; its key is kept once the post has its cursor (task T620f).
-            let (op, service_key) = crate::service_post::unwrap(op);
+            let (op, service_key) = crate::service_post::unwrap(op, &files);
             if let Op::Guest(record) = &op {
                 crate::guests::apply(&mut server, &mut meetings, &mut calls, &mut guests, record).map_err(|_| DurableError::Corrupt { index })?;
                 continue;
@@ -384,8 +414,21 @@ impl DurableServer {
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
             // And a direct message (task T318).
-            let op = match crate::direct::replay(&mut server, op) {
+            let op = match crate::direct::replay(&mut server, &mut service_reads, op) {
                 Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a team, its channels and its name (task T533).
+            let op = match crate::teams::replay(&mut server, op) {
+                Ok(None) => {
+                    activity.replayed(
+                        activity_op.as_ref(),
+                        ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
+                        was_reacting,
+                    );
+                    continue;
+                }
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
@@ -427,9 +470,16 @@ impl DurableServer {
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
             // And a meeting record (task T370a).
-            let op = match crate::meetings::replay(&mut server, &mut meetings, op) {
+            let op = match crate::meetings::replay(&mut server, &mut meetings, &mut calls, op) {
                 Ok(crate::meetings::Replayed::Done) => continue,
                 Ok(crate::meetings::Replayed::NotMeeting(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a change to a room's library (task T541).
+            let shelves = crate::library::Shelves { server: &server, libraries: &mut libraries, files: &mut files, attached: &mut attached };
+            let op = match crate::library::replay(shelves, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
             if let Op::FileStored { slug, uploader, file, sha256, size, name, image } = op {
@@ -437,10 +487,36 @@ impl DurableServer {
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
                 continue;
             }
+            keeping.apply(&op);
+            if let Op::Rule { doing, who } = &op {
+                rules.set(*doing, who.clone());
+                continue;
+            }
+            if let Op::CallReport { day, report } = &op {
+                call_reports.add(*day, report);
+                continue;
+            }
+            if let Op::Old { slug, messages, told } = &op {
+                let stores = crate::keeping::Stores {
+                    server: &mut server,
+                    search: &mut search,
+                    messages: &mut previews,
+                    files: &mut files,
+                    attached: &mut attached,
+                    attachments: &mut attachments,
+                    imports: &mut imports,
+                    forwards: &mut forwards,
+                    reads: &mut service_reads,
+                };
+                // Bytes a crash left are swept when the file store is opened.
+                crate::keeping::take_out(stores, slug, messages, *told as usize).map_err(|()| DurableError::Corrupt { index })?;
+                continue;
+            }
             if let Op::DropFile { file } = op {
                 if attached.contains_key(&file) || files.remove(&file).is_none() {
                     return Err(DurableError::Corrupt { index });
                 }
+                detached.remove(&file);
                 continue;
             }
             // A forwarded message (task T440) is nobody's news: activity does not hear of it.
@@ -569,7 +645,11 @@ impl DurableServer {
             service_posts,
             notice_rooms,
             linked_rooms,
+            libraries,
             service_reads,
+            keeping,
+            rules,
+            call_reports,
             moderated: Vec::new(),
             looked: Vec::new(),
         })
@@ -688,6 +768,10 @@ impl DurableServer {
     /// see, is answered exactly like one that does not exist.
     pub fn download(&self, user: &str, file: &[u8; 16], offset: u64, length: usize) -> Result<Vec<u8>, DownloadError> {
         let Some(store) = &self.store else { return Err(DownloadError::NoStorage) };
+        // Everybody can see a sticker (task T641).
+        if let Some(sha256) = self.server.stickers.sha256(file) {
+            return store.read(sha256, offset, length).map_err(|_| DownloadError::Storage);
+        }
         let Some(record) = self.files.get(file).filter(|_| !self.detached.contains(file)) else { return Err(DownloadError::NotFound) };
         if !self.server.room(&record.room).is_ok_and(|room| room.role(user).is_some()) {
             return Err(DownloadError::NotFound);
@@ -700,11 +784,11 @@ impl DurableServer {
     /// reads as its files' names. Returns the message's cursor.
     pub fn post_files(&mut self, slug: &str, author: &str, text: &str, files: &[[u8; 16]], now_ms: u64) -> Result<u64, AttachError> {
         self.check_alive().map_err(AttachError::Durable)?;
-        self.add_post(slug, author, text, files, now_ms, None)
+        self.add_post(slug, author, text, files, now_ms, Making::default())
     }
 
     /// Post `text` with `files` in one record: as `PostFiles`, or, quoting a message, as `Quote`, which may have no
-    /// files (task T342a), or as `ServiceReply` when it has a service's key (task T622a).
+    /// files (task T342a). With a service's key it is `ServicePostFiles` (task T635) or `ServiceReply` (task T622a).
     pub(crate) fn add_post(
         &mut self,
         slug: &str,
@@ -712,9 +796,9 @@ impl DurableServer {
         text: &str,
         files: &[[u8; 16]],
         now_ms: u64,
-        quoting: Option<Quoting<'_>>,
+        making: Making<'_>,
     ) -> Result<u64, AttachError> {
-        let quoted = quoting.map(|quoting| quoting.of);
+        let quoted = making.quoted;
         let body = post_body(&self.files, &self.attached, slug, author, text, files, quoted.is_some())?;
         let cursor = self.server.post(slug, author, &body, now_ms).map_err(|error| AttachError::Durable(DurableError::Server(error)))?;
         let (slug_of, author_of, text_of, files_of) = (slug.to_owned(), author.to_owned(), text.to_owned(), files.to_vec());
@@ -722,9 +806,13 @@ impl DurableServer {
             Some(quoted) => Op::Quote { slug: slug_of, author: author_of, quoted, text: text_of, now_ms, files: files_of },
             None => Op::PostFiles { slug: slug_of, author: author_of, text: text_of, now_ms, files: files_of },
         };
-        let recorded = if let Some(Quoting { of, key: Some(key) }) = quoting {
+        let recorded = if let Some(key) = making.key {
             let (slug, author, key, text) = (slug.to_owned(), author.to_owned(), key.to_owned(), text.to_owned());
-            self.record_as(&Op::ServiceReply { slug, author, key, quoted: of, text, now_ms }, &op)
+            let keyed = match quoted {
+                Some(quoted) => Op::ServiceReply { slug, author, key, quoted, text, now_ms },
+                None => Op::ServicePostFiles { slug, author, key, text, now_ms, files: files.to_vec() },
+            };
+            self.record_as(&keyed, &op)
         } else {
             self.record(&op)
         };
@@ -918,9 +1006,9 @@ impl DurableServer {
         self.files.get(file)
     }
 
-    /// The SHA-256 of every recorded file's bytes: what `FileStore::sweep` must keep.
+    /// The SHA-256 of every recorded file's, picture's and sticker's bytes: what `FileStore::sweep` must keep.
     pub fn referenced_hashes(&self) -> HashSet<[u8; 32]> {
-        self.files.values().map(|file| file.sha256).collect()
+        self.files.values().map(|file| &file.sha256).chain(self.server.pictures.hashes()).chain(self.server.stickers.hashes()).copied().collect()
     }
 
     /// `search`, with each hit's author and the start of its current plain text (task T320b): what a hits frame
@@ -961,8 +1049,14 @@ impl DurableServer {
         Ok(slug)
     }
 
+    /// `Server::add_member`, recorded. A person is added to a team in its General room, never to one other channel
+    /// (`NotAllowed`, task T533) but for a private one, once they are in the team (T536); a service account is.
     pub fn add_member(&mut self, slug: &str, actor: &str, user: &str, role: Role) -> Result<u64, DurableError> {
         self.check_alive()?;
+        self.check_own_people(slug, user)?;
+        if crate::teams::outside(&self.server, slug, user).is_some() {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
         let cursor = self.server.add_member(slug, actor, user, role).map_err(DurableError::Server)?;
         self.record(&Op::AddMember { slug: slug.to_string(), actor: actor.to_string(), user: user.to_string(), role })?;
         Ok(cursor)
@@ -975,8 +1069,19 @@ impl DurableServer {
         crate::direct::is_direct(&self.server, room)
     }
 
+    /// `NotAllowed` for a person in a channel that has the people of its team (task T533).
+    fn check_own_people(&self, slug: &str, user: &str) -> Result<(), DurableError> {
+        let follows = crate::teams::general_of(&self.server, slug).is_some();
+        if follows && crate::service::name_of(user).is_none() {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
+        Ok(())
+    }
+
+    /// `Server::remove_member`, recorded, with the rule of `add_member`.
     pub fn remove_member(&mut self, slug: &str, actor: &str, user: &str) -> Result<u64, DurableError> {
         self.check_alive()?;
+        self.check_own_people(slug, user)?;
         let cursor = self.server.remove_member(slug, actor, user).map_err(DurableError::Server)?;
         self.record(&Op::RemoveMember { slug: slug.to_string(), actor: actor.to_string(), user: user.to_string() })?;
         // Removed means removed: out of the room's call at once, at their last heartbeat (task T360a1).
@@ -1007,8 +1112,9 @@ impl DurableServer {
     }
 
     /// `Server::react`, recorded (task T341a).
-    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: u8, on: bool, now_ms: u64) -> Result<u64, DurableError> {
+    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: impl Into<Reaction>, on: bool, now_ms: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
+        let reaction = reaction.into();
         let op = Op::React { slug: slug.to_string(), actor: actor.to_string(), target, reaction, on, now_ms };
         let was_reacting = crate::activity::was_reacting(&self.server, &op);
         let live_target = self.previews.get(slug).is_some_and(|messages| messages.contains_key(&target)).then_some(target);
@@ -1022,7 +1128,7 @@ impl DurableServer {
     pub fn delete(&mut self, slug: &str, actor: &str, target: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
         let author = live_message(&self.server, &self.previews, slug, actor, target).map_err(DurableError::Server)?.author.clone();
-        if author != actor && crate::members::changes_of(&self.server, slug) != crewcraft_proto::members::Changes::Any {
+        if author != actor && crate::members::own_changes(&self.server, slug) != crewcraft_proto::members::Changes::Any {
             return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
         }
         let cursor = self.server.delete_validated(slug, actor, target, &author).map_err(DurableError::Server)?;
@@ -1276,6 +1382,23 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.status_again(&user, choice, text, until_ms);
             Ok(0)
         }
+        Op::WorkHours { user, hours } => {
+            server.statuses.work_at(&user, hours);
+            Ok(0)
+        }
+        Op::Card { person, by_operator, details } => {
+            server.cards.keep(&person, by_operator, details);
+            Ok(0)
+        }
+        Op::Picture { person, sha256 } => {
+            server.pictures.keep(&person, sha256);
+            Ok(0)
+        }
+        Op::Sticker { file, kept, .. } => {
+            server.stickers.keep(file, kept);
+            Ok(0)
+        }
+        Op::Tab { slug, actor, now_ms, change } => crate::tabs::replay(server, &slug, &actor, now_ms, &change),
         Op::Absence { user, absence } => {
             server.statuses.be_absent(&user, absence);
             Ok(0)
@@ -1298,6 +1421,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         }
         Op::Later { number, kept } => {
             server.later.keep(number, kept);
+            Ok(0)
+        }
+        Op::Suggest { number, by, suggest, now_ms } => {
+            server.later.suggested(number, &by, suggest, now_ms);
             Ok(0)
         }
         Op::LaterEnded { number } => {
@@ -1330,13 +1457,21 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
         Op::FileStored { .. }
         | Op::DropFile { .. }
+        | Op::Library { .. }
+        | Op::LibraryDrop { .. }
+        | Op::LibraryShare { .. }
         | Op::PostFiles { .. }
         | Op::Reply { .. }
         | Op::Quote { .. }
         | Op::Forward { .. }
         | Op::Marked { .. }
         | Op::SentLater { .. }
-        | Op::Poll { .. } => Ok(0),
+        | Op::Poll { .. }
+        | Op::Keep { .. }
+        | Op::Rule { .. }
+        | Op::Hold { .. }
+        | Op::Old { .. }
+        | Op::CallReport { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. }
         | Op::ImportMessage { .. }
@@ -1345,15 +1480,24 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         | Op::ImportFiles { .. }
         | Op::ImportDetails { .. } => Ok(0),
         // Handled by `calls::replay` (task T360a1).
-        Op::CallStart { .. } | Op::CallJoin { .. } | Op::CallLeave { .. } | Op::CallEnd { .. } => Ok(0),
+        Op::CallStart { .. } | Op::CallJoin { .. } | Op::CallLeave { .. } | Op::CallEnd { .. } | Op::CallRoles { .. } | Op::CallGroups { .. } => {
+            Ok(0)
+        }
         // Handled by `continuation::replay` (task T352).
         Op::ArchiveDirect { .. } | Op::Continue { .. } => Ok(0),
         // Handled by `new_room::replay` (task T317).
         Op::CreateGroup { .. } => Ok(0),
+        // Handled by `teams::replay` (task T533).
+        Op::Team { .. }
+        | Op::TeamLike { .. }
+        | Op::TeamChannel { .. }
+        | Op::PrivateChannel { .. }
+        | Op::ShareChannel { .. }
+        | Op::TeamName { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
         // Handled by `members::replay` (task T319a).
-        Op::Member { .. } => Ok(0),
+        Op::Member { .. } | Op::LookedAfter { .. } => Ok(0),
         // Handled by `room_details::replay` (task T319c).
         Op::Describe { .. } => Ok(0),
         // `service_post::unwrap` has made it the `Post` it replays as (task T620f).
@@ -1364,10 +1508,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::LinkedRoom { .. } => Ok(0),
         // Handled by `service_reads::replay` (task T622a).
         Op::ServiceReads { .. } => Ok(0),
-        // `service_post::unwrap` has made it the `Quote` it replays as (task T622a).
-        Op::ServiceReply { .. } => Ok(0),
+        // `service_post::unwrap` has made them the `Quote` and the `PostFiles` they replay as (tasks T622a and T635).
+        Op::ServiceReply { .. } | Op::ServicePostFiles { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
-        Op::Meeting(_) | Op::Guest(_) => Ok(0),
+        Op::Meeting(_) | Op::Guest(_) | Op::Venue { .. } => Ok(0),
     }
 }
 

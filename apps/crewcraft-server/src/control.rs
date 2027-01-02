@@ -24,9 +24,17 @@
 //! - `[VERSION, "remove-member", room, owner, member]` is answered `["ok", "changed"]` or `["ok", "already so"]`, and `[VERSION,
 //!   "list", which, of, after]` `["list", lines, "more" or "all"]`, the lines of a `room_admin::List` after the one that starts
 //!   with `after`, at most `DEVICE_LINES_BYTES` of them: `which` is `people`, `rooms`, `rooms-direct`, `room-members`,
-//!   `groups`, `group` or `usage`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
+//!   `groups`, `group`, `directory`, `usage`, `kept` or `rules`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
 //! - `[VERSION, "group", "add" or "remove", group, person]` is answered `["ok", "changed"]` or `["ok", "already so"]` (task
 //!   T520);
+//! - `[VERSION, "erase-files"]` is answered `["erased", how many]`, and `[VERSION, "erase-journal", length and number of records of the
+//!   journal that was read, its SHA-256, the new one's, how many messages]` is answered `["ok"]` once the server goes on in
+//!   the new journal, which the command left in the data directory (`erase`, task T578);
+//! - `[VERSION, "retention", room or empty, days, "forever" or "server"]`, `[VERSION, "hold", case, "person", "room" or
+//!   "everything", which]` and `[VERSION, "hold-end", case]` are answered the same way (task T577);
+//! - `[VERSION, "rule", what, for whom]` is answered the same way, in the words of `rules_admin` (task T656);
+//! - `[VERSION, "person-detail", person, field, text]` is answered the same way (task T560), and so is
+//!   `[VERSION, "person-picture", person, "off"]` (task T561);
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
 //! - `[VERSION, "health"]` is answered `["health", report, refusals, not-shown]`: the server's checks as JSON
 //!   (`health::Report`), and service accounts' refused requests as JSON with the number of services that did not fit
@@ -34,6 +42,9 @@
 //! - `[VERSION, "invite", email]` is answered `["code", email, code]`; the command shows or writes the code and
 //!   answers `["shown"]` (anything else, or silence, withdraws the invitation, as a failed display does offline),
 //!   and the server ends with `["ok"]`;
+//! - `[VERSION, "joining-make", days, domains with a space between]` is answered as `invite` is, with whom the link is for
+//!   in place of the email; `[VERSION, "joining-show"]` is answered `["ok", sentence]`, and `[VERSION, "joining-end"]`
+//!   `["ok", "changed"]` or `["ok", "already so"]` (task T637);
 //! - `[VERSION, "service-create", name]` is answered `["ok"]` (task T620c), and `[VERSION, "service-remove", name]`
 //!   `["ok", rooms]`, the number of rooms the service was taken out of (task T620i);
 //! - `[VERSION, "service-code", name]` is answered as `invite` is, with the service's address in place of the email;
@@ -43,19 +54,23 @@
 //! - `[VERSION, "service-join", name, room, owner]` and `[VERSION, "service-leave", name, room, owner]` are answered
 //!   `["ok"]` (task T620e);
 //! - `[VERSION, "service-read", name, room, owner, "on" or "off"]` is answered `["ok", "changed"]` or `["ok", "already so"]`,
-//!   and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
+//!   as is `[VERSION, "service-post", name, room, owner, "on" or "off"]` (task T555), and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
 //!   at most `DEVICE_LINES_BYTES` of them (task T622b);
+//! - `[VERSION, "service-direct", name, "on" or "off"]` and `[VERSION, "service-look", name, "on" or "off"]` are answered as
+//!   `person-moderator` is (tasks T552 and T554).
 //! - `[VERSION, "service-notice-room", name, person, room name, "pin" or "leave"]` is answered `["ok", sentence]`, what the
 //!   command prints (task T519).
 //!
 //! - `[VERSION, "person-devices", email]` is answered as `service-devices` is, and `[VERSION, "person-revoke", email,
 //!   number]` as `service-revoke`; `[VERSION, "person-reset", email]` is answered `["ok", devices]`, the number of
 //!   devices that stopped working (task T468). `[VERSION, "person-moderator", email, "on" or "off"]` is answered
-//!   `["ok", "changed"]` or `["ok", "already so"]` (task T486). `[VERSION, "person-archives", email, "all" or "no-direct",
+//!   `["ok", "changed"]` or `["ok", "already so"]` (task T486), and so is `person-administrator` (task T572). `[VERSION, "person-archives", email, "all" or "no-direct",
 //!   "do" or "try"]` is answered `["ok", added, already, left out]`, three numbers of rooms (task T496). `[VERSION, "person-add",
 //!   email]` is answered as `person-moderator` is (task T497). `[VERSION, "person-left", email, successor or empty, "do" or
 //!   "try"]` is answered `["left", devices, rooms, conversations, handed, kept]`: three numbers, `room TAB new owner` a line, and
 //!   the rooms the person still owns, a line each, both at most half of `DEVICE_LINES_BYTES` (task T507).
+//!   `[VERSION, "export", "begin", "person" or "room", address or short name, days]` and `[VERSION, "export", "made", "person" or
+//!   "room", address or short name, SHA-256]` are answered `["ok"]` once the audit log has it (task T576).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -72,17 +87,25 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::audit_file::Audit;
+use crate::directory_admin;
+use crate::erase;
+use crate::export;
 use crate::group_admin;
 use crate::health::{HealthProbe, Report};
+use crate::joining_admin;
+use crate::keeping_admin;
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
 use crate::person_admin::{self, Farewell};
 use crate::room_admin::{self, List};
+use crate::rules_admin;
 use crate::service_admin::{self, Record};
 use crate::service_refusals::Shown;
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::archive_people::ArchivesOf;
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::erase::{Bytes, Rewritten};
+use crewcraft_server_core::export::Asked;
 
 /// The control socket's name in the data directory.
 pub const SOCKET_FILE: &str = "control.sock";
@@ -158,10 +181,11 @@ impl ControlSocket {
         mut health: HealthProbe,
         audit: &Audit,
     ) {
+        let data = self.path.parent().unwrap_or(Path::new("."));
         while !stopped() {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = answer(stream, accounts, rooms, now_ms, &mut health, audit);
+                    let _ = answer(stream, data, (accounts, rooms), now_ms, &mut health, audit);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(IDLE_POLL),
                 Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
@@ -185,8 +209,8 @@ const STORE_UNAVAILABLE: &str = "the running server's state is unavailable; rest
 
 fn answer(
     stream: UnixStream,
-    accounts: &Mutex<AccountStore>,
-    rooms: &Mutex<DurableServer>,
+    data: &Path,
+    (accounts, rooms): (&Mutex<AccountStore>, &Mutex<DurableServer>),
     now_ms: &dyn Fn() -> u64,
     health: &mut HealthProbe,
     audit: &Audit,
@@ -206,6 +230,18 @@ fn answer(
             // The address the store has: `invite` canonicalises it too.
             return invite(&mut peer, accounts, issue, || person_admin::code_shown(record, &canonical(email)?));
         }
+        [VERSION, "joining-make", days, domains] => {
+            let domains: Vec<&str> = domains.split_whitespace().collect();
+            let days = days.parse().unwrap_or(0);
+            let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
+                joining_admin::make(accounts, &domains, days, record.now_ms, display)
+            };
+            return invite(&mut peer, accounts, issue, || joining_admin::shown(record, &domains, days));
+        }
+        [VERSION, "joining-show"] => {
+            accounts_change(accounts, |accounts| Ok(joining_admin::show(accounts, record.now_ms))).map(|says| vec!["ok".to_owned(), says])
+        }
+        [VERSION, "joining-end"] => accounts_change(accounts, |accounts| joining_admin::end(accounts, record)).map(changed_reply),
         [VERSION, "service-code", name] => {
             let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
                 lab_admin::invite_service(accounts, name, None, record.now_ms, display).map_err(|error| service_admin::explain_invite(name, &error))
@@ -234,6 +270,18 @@ fn answer(
             };
             both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
         }
+        [VERSION, "service-post", name, room, owner, on @ ("on" | "off")] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                service_admin::posting(accounts, rooms, record, name, room, &canonical(owner)?, *on == "on")
+            };
+            both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "service-direct", name, on @ ("on" | "off")] => {
+            accounts_change(accounts, |accounts| service_admin::direct(accounts, record, name, *on == "on")).map(changed_reply)
+        }
+        [VERSION, "service-look", name, on @ ("on" | "off")] => {
+            accounts_change(accounts, |accounts| service_admin::look(accounts, record, name, *on == "on")).map(changed_reply)
+        }
         [VERSION, "service-notice-room", name, person, room_name, pin @ ("pin" | "leave")] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 service_admin::notice_room(accounts, rooms, record, name, &canonical(person)?, room_name, *pin == "pin")
@@ -254,6 +302,9 @@ fn answer(
         [VERSION, "person-moderator", email, on @ ("on" | "off")] => {
             accounts_change(accounts, |accounts| person_admin::moderator(accounts, record, &canonical(email)?, *on == "on"))
                 .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "person-administrator", email, on @ ("on" | "off")] => {
+            accounts_change(accounts, |accounts| person_admin::administrator(accounts, record, &canonical(email)?, *on == "on")).map(changed_reply)
         }
         [VERSION, "person-add", email] => accounts_change(accounts, |accounts| person_admin::add(accounts, record, &canonical(email)?))
             .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()]),
@@ -290,6 +341,29 @@ fn answer(
             };
             both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
         }
+        [VERSION, "retention", room, period] => {
+            let room = Some(*room).filter(|room| !room.is_empty());
+            rooms_change(rooms, |rooms| keeping_admin::keep(rooms, record, room, period)).map(changed_reply)
+        }
+        [VERSION, "rule", what, who] => rooms_change(rooms, |rooms| rules_admin::set(rooms, record, what, who)).map(changed_reply),
+        [VERSION, "hold", case, kind, which] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                let which = if *kind == "person" { canonical(which)? } else { (*which).to_owned() };
+                keeping_admin::hold(accounts, rooms, record, case, (kind, &which))
+            };
+            both(accounts, rooms, change).map(changed_reply)
+        }
+        [VERSION, "hold-end", case] => rooms_change(rooms, |rooms| keeping_admin::end(rooms, record, case)).map(changed_reply),
+        [VERSION, "person-detail", person, field, text] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                directory_admin::change(accounts, rooms, record, &canonical(person)?, field, text)
+            };
+            both(accounts, rooms, change).map(changed_reply)
+        }
+        [VERSION, "person-picture", person, "off"] => {
+            let change = |_: &mut AccountStore, rooms: &mut DurableServer| directory_admin::drop_picture(rooms, record, &canonical(person)?);
+            both(accounts, rooms, change).map(changed_reply)
+        }
         [VERSION, "person-left", email, successor, how @ ("do" | "try")] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 let successor = Some(*successor).filter(|successor| !successor.is_empty()).map(canonical).transpose()?;
@@ -304,6 +378,20 @@ fn answer(
                 [vec!["left".to_owned()], numbers.to_vec(), vec![lines(&left.handed), lines(&left.kept)]].concat()
             })
         }
+        [VERSION, "export", step @ ("begin" | "made"), kind, which, says] => match export::asked_of(kind, which) {
+            Some(asked) if *step == "begin" => {
+                both(accounts, rooms, |accounts, rooms| export::begin(accounts, rooms, record, asked, says)).map(|()| ok())
+            }
+            Some(asked) => export::made(record, asked, says).map(|()| ok()),
+            None => Err("the running server does not export that".to_owned()),
+        },
+        [VERSION, "erase-files"] => {
+            rooms_change(rooms, |rooms| erase::files(rooms, record)).map(|files| vec!["erased".to_owned(), files.to_string()])
+        }
+        [VERSION, "erase-journal", length, records, was, is, messages] => match rewritten(length, records, [was, is], messages) {
+            Some(new) => rooms_change(rooms, |rooms| erase::go_on(rooms, record, data, &new)).map(|()| ok()),
+            None => Err("the running server does not know that journal".to_owned()),
+        },
         [VERSION, "health"] => {
             let report = health.run(accounts, rooms, now_ms());
             let mut reply = vec!["health".to_owned(), report.encode()];
@@ -336,8 +424,12 @@ fn list_of<'a>(which: &str, of: &'a str, now_ms: u64) -> Option<List<'a>> {
         "rooms" | "rooms-direct" => Some(List::Rooms { of: Some(of).filter(|of| !of.is_empty()), direct: which == "rooms-direct" }),
         "room-members" => Some(List::Members { room: of }),
         "groups" => Some(List::Groups),
+        "directory" => Some(List::Directory),
         "group" => Some(List::Group { name: of }),
+        "kept" => Some(List::Kept { now_ms }),
+        "rules" => Some(List::Rules { person: Some(of).filter(|of| !of.is_empty()) }),
         "usage" => Some(List::Usage { days: of, now_ms }),
+        "call-quality" => Some(List::CallQuality { days: of, now_ms }),
         _ => None,
     }
 }
@@ -348,14 +440,25 @@ fn list_words(list: List<'_>) -> (&'static str, &str) {
         List::Rooms { of, direct } => (if direct { "rooms-direct" } else { "rooms" }, of.unwrap_or_default()),
         List::Members { room } => ("room-members", room),
         List::Groups => ("groups", ""),
+        List::Directory => ("directory", ""),
         List::Group { name } => ("group", name),
         List::Usage { days, .. } => ("usage", days),
+        List::CallQuality { days, .. } => ("call-quality", days),
+        List::Kept { .. } => ("kept", ""),
+        List::Rules { person } => ("rules", person.unwrap_or_default()),
     }
 }
 
 fn accounts_change<T>(accounts: &Mutex<AccountStore>, change: impl FnOnce(&mut AccountStore) -> Result<T, String>) -> Result<T, String> {
     let mut accounts = accounts.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
     change(&mut accounts)
+}
+
+/// A new journal, as `ControlClient::erase_journal` sends it. How long it is now is in the file.
+fn rewritten(length: &str, records: &str, sums: [&str; 2], messages: &str) -> Option<Rewritten> {
+    let sha256 = crate::audit_file::unhex;
+    let was = Bytes { length: length.parse().ok()?, sha256: sha256(sums[0])? };
+    Some(Rewritten { was, records: records.parse().ok()?, is: Bytes { length: 0, sha256: sha256(sums[1])? }, messages: messages.parse().ok()? })
 }
 
 fn rooms_change<T>(rooms: &Mutex<DurableServer>, change: impl FnOnce(&mut DurableServer) -> Result<T, String>) -> Result<T, String> {
@@ -425,7 +528,7 @@ fn invite(
         };
     }
     // Nobody saw the code: take the invitation back, as the offline command does when its display fails.
-    let withdrawn = accounts.lock().is_ok_and(|mut accounts| matches!(accounts.revoke_invite(&receipt.bootstrap_pub), Ok(true)));
+    let withdrawn = accounts.lock().is_ok_and(|mut accounts| lab_admin::withdraw(&mut accounts, &receipt.bootstrap_pub));
     write_message(peer, &["error", &debug_text(AdminError::DisplayFailed { withdrawn })])
 }
 
@@ -522,6 +625,26 @@ impl ControlClient {
         self.code_exchange(&[VERSION, "invite", email], show)
     }
 
+    /// Make the joining link (task T637), as `invite` does an invitation; `show` gets whom it is for.
+    pub fn joining_make(self, days: u64, domains: &[&str], show: impl FnOnce(&str, &str) -> bool) -> io::Result<()> {
+        self.code_exchange(&[VERSION, "joining-make", &days.to_string(), &domains.join(" ")], show)
+    }
+
+    /// What `joining_admin::show` says.
+    pub fn joining_show(mut self) -> io::Result<String> {
+        write_message(&mut self.0, &[VERSION, "joining-show"])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, says] if ok == "ok" => Ok(says.clone()),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// End the joining link; `false` when there was none.
+    pub fn joining_end(self) -> io::Result<bool> {
+        self.changed(&[VERSION, "joining-end"])
+    }
+
     /// Make the service account `name` (task T620c).
     pub fn service_create(mut self, name: &str) -> io::Result<()> {
         write_message(&mut self.0, &[VERSION, "service-create", name])?;
@@ -562,6 +685,28 @@ impl ControlClient {
         self.revoke_of("person-revoke", email, device)
     }
 
+    /// Make the person `email` an administrator, or no longer (task T572); `false` when they were that already.
+    pub fn person_administrator(self, email: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "person-administrator", email, if on { "on" } else { "off" }])
+    }
+
+    /// Have the audit log say that `asked` is exported now, for the days `range` (task T576). Refused when there is no such thing.
+    pub fn export_begins(self, asked: Asked<'_>, range: &str) -> io::Result<()> {
+        self.export_step("begin", asked, range)
+    }
+
+    /// Have the audit log say that it was exported, with the SHA-256 of the export's `SHA256SUMS`.
+    pub fn export_made(self, asked: Asked<'_>, sums: &str) -> io::Result<()> {
+        self.export_step("made", asked, sums)
+    }
+
+    fn export_step(mut self, step: &str, asked: Asked<'_>, says: &str) -> io::Result<()> {
+        let [kind, which] = export::words(asked);
+        write_message(&mut self.0, &[VERSION, "export", step, kind, which, says])?;
+        let reply = read_message(&mut self.0)?;
+        if matches!(reply.as_slice(), [ok] if ok == "ok") { Ok(()) } else { Err(refused(&reply)) }
+    }
+
     /// Make the person `email` a moderator, or no longer (task T486); `false` when they were that already.
     pub fn person_moderator(self, email: &str, on: bool) -> io::Result<bool> {
         self.changed(&[VERSION, "person-moderator", email, if on { "on" } else { "off" }])
@@ -570,6 +715,55 @@ impl ControlClient {
     /// Put `person` in the group `name`, or take them out; `false` when it was so already (task T520).
     pub fn group(self, name: &str, person: &str, on: bool) -> io::Result<bool> {
         self.changed(&[VERSION, "group", if on { "add" } else { "remove" }, name, person])
+    }
+
+    /// Begin to erase (`erase::files`): how many files of deleted messages went (task T578).
+    pub fn erase_files(mut self) -> io::Result<usize> {
+        write_message(&mut self.0, &[VERSION, "erase-files"])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [erased, files] if erased == "erased" => files.parse().map_err(|_| refused(&reply)),
+            _ => Err(refused(&reply)),
+        }
+    }
+
+    /// Let the server go on in the new journal (`erase::go_on`).
+    pub fn erase_journal(mut self, new: &Rewritten) -> io::Result<()> {
+        let [length, records, messages] = [new.was.length.to_string(), new.records.to_string(), new.messages.to_string()];
+        let [was, is] = [new.was.sha256, new.is.sha256].map(|sum| crewcraft_server_core::file_store::hex(&sum));
+        write_message(&mut self.0, &[VERSION, "erase-journal", &length, &records, &was, &is, &messages])?;
+        let reply = read_message(&mut self.0)?;
+        if matches!(reply.as_slice(), [ok] if ok == "ok") { Ok(()) } else { Err(refused(&reply)) }
+    }
+
+    /// Keep messages for `period` in `room`, or without one on the server (task T577); `false` when it was so already.
+    pub fn retention(self, room: Option<&str>, period: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "retention", room.unwrap_or_default(), period])
+    }
+
+    /// Let only `who` do `what` (`rules_admin::set`); `false` when it was so already.
+    pub fn rule(self, what: &str, who: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "rule", what, who])
+    }
+
+    /// Hold the person, the room or everything for a case (`keeping_admin::hold`); `false` when it was so already.
+    pub fn hold(self, case: &str, (kind, which): (&str, &str)) -> io::Result<bool> {
+        self.changed(&[VERSION, "hold", case, kind, which])
+    }
+
+    /// End a case; `false` when there is none of that name.
+    pub fn hold_end(self, case: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "hold-end", case])
+    }
+
+    /// Give `text` for the `field` of `person` in the directory; `false` when it was so already (task T560).
+    pub fn person_detail(self, person: &str, field: &str, text: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "person-detail", person, field, text])
+    }
+
+    /// Take the profile picture of `person` away; `false` when they have none (task T561).
+    pub fn drop_picture(self, person: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "person-picture", person, "off"])
     }
 
     /// Name the person `email` before their first sign-in (task T497); `false` when they were named already.
@@ -644,10 +838,32 @@ impl ControlClient {
         finished(read_message(&mut self.0)?)
     }
 
+    /// Let people write to the service `name` directly, or no longer (task T552); `false` when it was so already.
+    pub fn service_direct(self, name: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "service-direct", name, if on { "on" } else { "off" }])
+    }
+
+    /// Let the service `name` read rooms it is not in, or no longer (task T554); `false` when it was so already.
+    pub fn service_look(self, name: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "service-look", name, if on { "on" } else { "off" }])
+    }
+
     /// Let the service `name` read `room`, or end that, in the name of its owner `owner`; `false` when it was so already
     /// (task T622b).
     pub fn service_read(mut self, name: &str, room: &str, owner: &str, on: bool) -> io::Result<bool> {
         write_message(&mut self.0, &[VERSION, "service-read", name, room, owner, if on { "on" } else { "off" }])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, done] if ok == "ok" && done == "changed" => Ok(true),
+            [ok, done] if ok == "ok" && done == "already so" => Ok(false),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// Let the service `name` post in `room`, or only suggest messages there, as its `owner` (task T555). Returns whether
+    /// anything changed.
+    pub fn service_post(mut self, name: &str, room: &str, owner: &str, on: bool) -> io::Result<bool> {
+        write_message(&mut self.0, &[VERSION, "service-post", name, room, owner, if on { "on" } else { "off" }])?;
         let reply = read_message(&mut self.0)?;
         match reply.as_slice() {
             [ok, done] if ok == "ok" && done == "changed" => Ok(true),

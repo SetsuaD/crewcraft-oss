@@ -40,11 +40,13 @@ struct Stream {
     receiver: Receiver,
     behind: u32,
     level: f32,
+    /// What `counts` gave last.
+    counted: (u64, u64),
 }
 
 impl Stream {
     fn new(kid: u64, base: Zeroizing<Vec<u8>>) -> Option<Self> {
-        Some(Self { kid, base, newest: 0, taken: 0, receiver: Receiver::with_defaults().ok()?, behind: 0, level: 0.0 })
+        Some(Self { kid, base, newest: 0, taken: 0, receiver: Receiver::with_defaults().ok()?, behind: 0, level: 0.0, counted: (0, 0) })
     }
 
     fn take(&mut self, counter: u64, packet: &[u8]) {
@@ -61,6 +63,14 @@ impl Stream {
         self.taken |= bit;
         let timestamp = counter.wrapping_mul(FRAME_SAMPLES as u64) as u32;
         self.receiver.push(counter as u16, timestamp, packet);
+    }
+
+    /// How many frames were played, and how many were missing, since this was last asked.
+    fn counts(&mut self) -> (u64, u64) {
+        let stats = self.receiver.stats();
+        let now = (stats.jitter.played, stats.jitter.lost.saturating_sub(stats.recovered));
+        let before = std::mem::replace(&mut self.counted, now);
+        (now.0.saturating_sub(before.0), now.1.saturating_sub(before.1))
     }
 
     fn play(&mut self) -> Option<Vec<f32>> {
@@ -118,7 +128,9 @@ impl Incoming {
         // What waits to be played goes; what was taken is remembered.
         let receiver = Receiver::with_defaults().ok();
         match (self.streams.get_mut(person), receiver) {
-            (Some(stream), Some(receiver)) => (stream.receiver, stream.behind, stream.level) = (receiver, 0, 0.0),
+            (Some(stream), Some(receiver)) => {
+                (stream.receiver, stream.behind, stream.level, stream.counted) = (receiver, 0, 0.0, (0, 0));
+            }
             _ => drop(self.streams.remove(person)),
         }
     }
@@ -166,6 +178,12 @@ impl Incoming {
         }
         self.gain = Some(gain);
         mix
+    }
+
+    /// How many frames of everybody were played, and how many were missing, since this was last asked.
+    pub(crate) fn take_counts(&mut self) -> (u64, u64) {
+        let each = self.streams.values_mut().map(Stream::counts);
+        each.fold((0, 0), |(played, missing), (more, lost)| (played + more, missing + lost))
     }
 
     pub(crate) fn speaking(&self) -> Vec<String> {

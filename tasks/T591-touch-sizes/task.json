@@ -1,0 +1,23 @@
+{
+  "id": "T591-touch-sizes",
+  "title": "Everything that is tapped on a phone is large enough",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/quiet.rs",
+    "crates/desktop-ui/src/sound.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t591_touch_sizes.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t591_touch_sizes",
+  "depends_on": [
+    "T590-reading-order"
+  ],
+  "spec": "At a phone's size every button, box and choice is at least 44 points high, on every page and in every dialog. The test presses everything on the first screen, and everything on what that opens, three deep, and measures what is there. Made larger: the quiet hours, the choice of microphone and speaker, Go to and the shortcuts, the choices of how long a guest link lasts, Unpin, and Remove at a file that waits to be sent. On a computer nothing changes but in a window as small as a phone.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

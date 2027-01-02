@@ -33,9 +33,10 @@ pub fn data_dir(internal: Option<&Path>) -> Option<PathBuf> {
 
 /// Whether the app opens `link`, which its activity was started with. When a person goes back to the app from the list of
 /// recent apps, Android starts it with what it was started with before, so `again` is true: an invitation still fills the
-/// form then, but nobody asked for the message they went to that other time. Task T500.
+/// form then, but nobody asked for the message or the document they went to that other time. Task T500.
 pub fn opens(link: &str, again: bool) -> bool {
-    !again || !link.trim_start().starts_with(crewcraft_enroll::place_link::PREFIX)
+    let leads = [crewcraft_enroll::place_link::PREFIX, crewcraft_enroll::share_link::PREFIX];
+    !again || !leads.iter().any(|prefix| link.trim_start().starts_with(prefix))
 }
 
 /// A path for `name` in `folder` that no file has yet: a number goes in front of the extension if it is taken, because

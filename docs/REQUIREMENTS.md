@@ -47,6 +47,8 @@ organization plug in its own identity provider and authorization service instead
   revisions. An edit that collides with another edit or with a deletion is a conflict and the person is asked to retry.
 - **Deletion is redaction.** The author or a moderator clears the body in place, and the message then reads "This
   message has been deleted." Nothing is physically removed. Deletion by a moderator is audited.
+- **Emoji and other scripts.** Emoji and the letters of every script are shown as the device's own fonts have them, in
+  messages and wherever else there is text. Emoji are also picked from a list, by group or by name, with a skin tone.
 - **Reactions.** A fixed set of named reactions plus any single emoji (short, with no letters or digits). Reacting
   again removes the reaction. Reactions are refused in read-only rooms, and each message has a cap on distinct
   reactions.
@@ -63,13 +65,20 @@ organization plug in its own identity provider and authorization service instead
 ### 2.2 Rooms, teams and channels
 
 - **Group rooms.** Created with a name (required), an optional topic and initial members. Members can be added, the room
-  renamed, left or hidden.
+  renamed, left or hidden. Everyone can write in it, or only its admins and the members they allow, with or without
+  replies by everyone.
 - **Teams and channels.** A team has members and owners and always has a "General" channel, which cannot be renamed. A
   channel is a group room that belongs to a team. Team membership is copied into every channel's membership, and the
   channel membership stays the one check that authorizes messages. People are added to the team, not to a single
-  channel. Channel names are unique within a team, and a team has a cap on channels. Leaving a team leaves all its
+  channel, but for a private one: its people are its own, always out of the team's, and only they are told of it. A
+  channel can be shared by several teams: it then has the people of all of them, each with the highest role they have in
+  one, and only the team it was made in leads it. Whoever leads both teams shares it, and whoever leads one stops it. Channel
+  names are unique within a team, and a team has a cap on channels. A team can be archived and restored with all its
+  channels; one that was archived on its own before stays archived. A new team can start with channels that have the names,
+  topics and rules of those of another team that the person is in, without what is in them and without its private channels.
+  Leaving a team leaves all its
   channels, correctly even when that races other changes. Channels show posts with threaded replies; chats show message
-  bubbles.
+  bubbles. A post can have a title and can be an announcement, which it says in words wherever it is previewed.
 - **Personal room settings.** Each person can pin a room to the top of their list, mute it, hide it or mark it unread.
   A hidden room is still a real membership: search still finds it, and a new message in it does not unhide it.
 - **Mark as unread.** From a chosen message, the person's read position moves to just before that message. Without a
@@ -83,9 +92,11 @@ organization plug in its own identity provider and authorization service instead
   if the person unpins it or leaves it, that choice stands.
 - **Linked rooms.** A room may carry an opaque reference to a record in another system. There is at most one room per
   referenced record. References are plain values, not foreign keys.
+- **Tabs.** A room has up to 20 tabs in an order of its own: a web page, a document of its library at its newest version, and
+  notes that the room writes together, where nobody's words are lost when two people save at once. Who may write in the room
+  adds, renames, moves and removes them, and the room is told; everybody in it opens them.
 - **Also in scope:** custom sections and favourites in the room list, filter chips, one combined list of chats and
-  channels, room tabs (shared files, links and media, shared notes, pinned files with an in-place viewer, a whiteboard,
-  a recap), a participant-count button, search within one conversation, and a shortcut to jump to a conversation.
+  channels, further room tabs (shared files, links and media, a whiteboard, a recap), a participant-count button, search within one conversation, and a shortcut to jump to a conversation.
 
 ### 2.3 Presence and status
 
@@ -93,6 +104,8 @@ organization plug in its own identity provider and authorization service instead
   automatic "In a call". Automatic means online while a client has been in touch recently (default 90 seconds), away
   after a period with no input (default 5 minutes), and busy while the person's call heartbeat is fresh.
 - **Status message.** Free text, optionally with an expiry time.
+- **Working hours.** The days and hours a person gives as theirs, in their own time zone. Whoever writes to them or
+  mentions them outside those hours is told before sending; nothing is held back.
 - **Typing.** A typist's client reports typing at most once every few seconds (default 3 seconds); someone counts as
   typing while their latest report is recent (about 6 seconds); sending clears it.
 - **Read receipts.** Shown only in direct messages and in groups of 20 people or fewer, and only when both the reader
@@ -115,10 +128,19 @@ organization plug in its own identity provider and authorization service instead
   anything. An upload already attached to another message is a conflict.
 - **Download and preview.** Membership is checked on every request. Common raster images and PDF may display inline;
   everything else downloads as an attachment. Responses are sandboxed, forbid content sniffing and are marked private
-  and not cacheable. A file on a redacted message, or one the person can no longer reach, is not found.
+  and not cacheable. A file on a redacted message, or one the person can no longer reach, is not found. A picture opens as
+  large as the window, closer and further away, with the ones before and after it in the same place.
+- **Moving pictures.** A GIF, animated WebP or animated PNG plays where its preview stands, and can be paused and played. It
+  stops by itself after a while, moves only where it can be seen, and waits to be asked on a device set to less motion.
+- **Stickers.** A server has named pictures of its own that everybody with an account finds by name and puts in a message.
+  Anybody makes one from a picture in a message they can read, and who made it or a moderator takes it away; messages that
+  have it keep it. No outside service is asked for pictures.
 - **File browser.** Per room and across all of a person's rooms: substring search over file name, room name and
   uploader, a type filter (all, images, documents), and cursor paging in which each cursor is tied to the same person,
   room and query and access is re-checked on every page. Counts show rows loaded so far, never an implied total.
+- **Voice messages.** A person records what they say for a message, hears it before it is sent, and others play it where it
+  stands. It is a file like any other, with the same limits and access. The microphone is on only while the window shows it,
+  and what was discarded is kept nowhere.
 - **Shared bytes.** Identical content is stored once. If a database write fails after the bytes were moved into
   place, the bytes are deleted only when no file anywhere, attached or not, refers to that hash; when in doubt, the
   bytes are kept.
@@ -133,8 +155,19 @@ organization plug in its own identity provider and authorization service instead
   tone, a desktop notification) and show a "call in progress, join" banner. Calls offer screen sharing, device
   choice, in-call chat, and grid and focus layouts. A room has at most one open staff call at a time; after a call
   ends, the next one is a new call record.
+- **Hold.** I can put a call on hold: I stay in it, hear nothing and am not heard, and the others see that. I can be in
+  another call meanwhile, hold several, and resume or leave each of them.
+- **Another device.** I can move a call I am in from one of my devices to another, and both say so.
+- **Somebody else joins.** From within a call I can ring somebody into it, and hand it over to them: I leave once they are in
+  it. Whoever is not in the call's room is never added to it without a question, because they would read what was written
+  there; the call goes on in a new room instead, with everybody who was in it.
+- **Small groups.** Whoever leads a call can split it into small groups, for some minutes or until they bring everybody back, put
+  anybody into another group and visit each. A group hears and sees only itself, and no app can change that. I see which
+  group I am in, with whom and for how long, and can leave it.
 - **End-to-end encryption by default.** Audio, video and in-call chat are encrypted with a per-call key that only
   admitted participants receive; the media server forwards only ciphertext.
+- **Nobody answers.** When a call I began in a direct message ends and the other person was never in it, I am offered to
+  leave a voice message (2.4) there.
 - **Call history and missed calls.** The room records "started a call" and "call ended", with the duration and the
   participants. A missed call is a call in one of my rooms that someone else started, that has ended, that I never
   joined, and that started after I joined the room; it is dated by when it ended. A guest meeting's call is never a
@@ -156,6 +189,27 @@ organization plug in its own identity provider and authorization service instead
   that has started or has any call history can no longer change), cancelled, and joined by meeting id. Saving an edit
   that changes nothing records no extra history. Unsaved edits survive a failed save, and a conflict requires an
   explicit reload.
+- **Who came.** During and after a meeting, everybody in its room can see who came, when they came and left and for how
+  long they were there, over all calls of the meeting, with the guests who were let in marked as guests. The list can be
+  saved as a file for a spreadsheet, in which a name that a guest chose is never a formula.
+- **Notes.** A meeting has one text of notes, which everybody in its room can read and write from the calendar before, during
+  and after it; a guest of the room reads it. A change shows within seconds to whoever has the notes open. When two people
+  write at the same time, both changes are kept, and when they changed the same lines the one who saved last is told to look
+  through them. Leaving the notes saves them, and words that could not be saved stay on the screen.
+- **Presenters.** Before a meeting begins, whoever called it and the admins of its room can leave speaking, showing a camera
+  and sharing a screen to presenters whom they pick, and the meeting's call begins that way. Whoever joins first does not
+  lead such a call.
+- **Meetings that repeat.** Every day, weekday, week, two weeks or month until a last day. Each can be changed or cancelled
+  alone, or together with those after it, which can also go on more or less often or until another day. Those to come can be
+  saved as one calendar file.
+- **Who comes.** Everybody in a meeting's room can answer yes, maybe or no, and sees what the others said. When the meeting is
+  moved to another time, everybody is asked again. Whoever cannot come can propose another time, and whoever called the
+  meeting can move it there.
+- **Places to meet.** An administrator lists the places, such as meeting rooms, with their seats. Whoever may change a meeting
+  books one for it, alone or together with those after it. A place has one meeting at a time, and goes along when the meeting
+  is moved to a time at which it is free.
+- **A time that suits everybody.** The form offers times at which the people of the room are free and at work. It tells who is
+  busy, but not with what.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that
   answers only to its own server name.
 - **Also in scope:** background blur processed without any outside service; recording and transcription, which ask

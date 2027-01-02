@@ -8,6 +8,7 @@ pub use crewcraft_proto::forward::Origin;
 pub use crewcraft_proto::importance::Importance;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::quote::Quote;
+use crewcraft_proto::reaction::Reaction;
 
 use crate::outbox::{Outbox, State};
 use crate::timeline::{Apply, Change, Line, Timeline};
@@ -91,7 +92,7 @@ mod current_window_tests {
                         index: 0,
                         file: AttachedFile { file: [2; 16], name: "current.txt".into(), size: 6, image: None }
                     },
-                    CurrentRecord::Reaction { cursor: 30, reaction: 1, author: "reader@example.org".into() },
+                    CurrentRecord::Reaction { cursor: 30, reaction: 1.into(), author: "reader@example.org".into() },
                 ]
             )
         )?);
@@ -240,7 +241,7 @@ pub struct CurrentWindow {
     bytes: usize,
     records: usize,
     flags: Option<(bool, bool)>,
-    last_key: Option<(u64, u8, u8, String)>,
+    last_key: Option<(u64, u8, u8, Option<Reaction>, String)>,
     complete: bool,
     lines: Vec<Line>,
     attachments: BTreeMap<u64, Vec<crewcraft_proto::push::AttachedFile>>,
@@ -250,7 +251,7 @@ pub struct CurrentWindow {
     origins: BTreeMap<u64, Origin>,
     /// The important and urgent messages, by cursor (task T441).
     marks: BTreeMap<u64, Importance>,
-    reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
+    reactions: BTreeMap<u64, BTreeMap<Reaction, BTreeSet<String>>>,
     sent: BTreeMap<u64, u64>,
 }
 
@@ -294,8 +295,8 @@ impl CurrentWindow {
         }
         self.flags = Some((page.older, page.archived));
         for record in page.records {
-            let (cursor, kind, index, actor) = record.key();
-            let key = (cursor, kind, index, actor.to_owned());
+            let (cursor, kind, index, reaction, actor) = record.key();
+            let key = (cursor, kind, index, reaction, actor.to_owned());
             if cursor == 0 || cursor > self.head || self.last_key.as_ref().is_some_and(|last| &key <= last) {
                 return Err(CodecError::FieldLength);
             }
@@ -394,8 +395,8 @@ pub struct RoomView {
     marks: BTreeMap<u64, Importance>,
     /// The newest message the server said mentions the person (task T443).
     pub(crate) last_mention: Option<u64>,
-    /// Who reacted to each message, by its cursor, then by reaction code (task T341a).
-    reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
+    /// Who reacted to each message, by its cursor, then by reaction (task T341a).
+    reactions: BTreeMap<u64, BTreeMap<Reaction, BTreeSet<String>>>,
     /// An archive room: read-only, imported (task T350d1).
     archived: bool,
     /// Imported messages' original times, by cursor (task T350d1).
@@ -415,6 +416,10 @@ pub struct RoomView {
     from: u64,
     /// The open call's participants' call keys, for the call they belong to (task T360d2).
     call_keys: Option<(u64, BTreeMap<String, [u8; 32]>)>,
+    /// What the guests in the last call are called, by who they are in it (task T370k2).
+    call_guests: Option<(u64, BTreeMap<String, String>)>,
+    /// Who rang this person last into which call, with a number that is larger each time.
+    rung: Option<(u64, u64, String)>,
     /// Sender keys sealed to me, by call, then (sender, kid) (task T360d2).
     sealed: BTreeMap<u64, BTreeMap<(String, u64), Vec<u8>>>,
     /// Authoritative pin state and the room-head revision that supplied it (T343).
@@ -465,6 +470,8 @@ impl RoomView {
             deleted: BTreeMap::new(),
             from: 0,
             call_keys: None,
+            call_guests: None,
+            rung: None,
             sealed: BTreeMap::new(),
             pinned: None,
             pin_revision: None,
@@ -581,7 +588,8 @@ impl RoomView {
     }
 
     /// Keep that `author` added (`on`) or took back `reaction` on the message at `target` (task T341a).
-    pub fn react(&mut self, target: u64, author: &str, reaction: u8, on: bool) {
+    pub fn react(&mut self, target: u64, author: &str, reaction: impl Into<Reaction>, on: bool) {
+        let reaction = reaction.into();
         let people = self.reactions.entry(target).or_default();
         if on {
             people.entry(reaction).or_default().insert(author.to_owned());
@@ -619,6 +627,16 @@ impl RoomView {
     /// Keep the room's open call, or that it has none (task T360a1).
     pub fn set_call(&mut self, call: Option<OpenCall>) {
         self.call = call;
+    }
+
+    /// `by` rings this person into `call` (task T650).
+    pub fn set_rung(&mut self, call: u64, number: u64, by: String) {
+        self.rung = Some((call, number, by));
+    }
+
+    /// The last time somebody rang this person into the open call: `(call, number, by)`. `number` is larger each time.
+    pub fn rung(&self) -> Option<(u64, u64, String)> {
+        self.rung.clone().filter(|(call, ..)| self.call.as_ref().is_some_and(|open| open.call == *call))
     }
 
     /// The room's open call, if any (task T360a1).
@@ -675,6 +693,18 @@ impl RoomView {
         self.call_keys.as_ref().filter(|(of, _)| *of == call).map(|(_, keys)| keys)
     }
 
+    /// Keep who the guests in `call` are (task T370k2).
+    pub fn set_call_guests(&mut self, call: u64, guests: Vec<(u64, String)>) {
+        let named = |(guest, name): (u64, String)| (crewcraft_proto::guest::person(guest), crewcraft_proto::guest::shown(&name));
+        self.call_guests = Some((call, guests.into_iter().map(named).collect()));
+    }
+
+    /// What the guests in the room's open call are called, by who they are in it (`guest:<id>`).
+    pub fn call_guests(&self) -> BTreeMap<String, String> {
+        let guests = self.call_guests.as_ref().filter(|(of, _)| self.call.as_ref().is_some_and(|open| open.call == *of));
+        guests.map(|(_, guests)| guests.clone()).unwrap_or_default()
+    }
+
     /// Keep `from`'s key `kid` for `call`, sealed to me (task T360d2).
     pub fn add_sealed(&mut self, call: u64, from: String, kid: u64, sealed: Vec<u8>) {
         self.sealed.entry(call).or_default().insert((from, kid), sealed);
@@ -685,8 +715,8 @@ impl RoomView {
         self.sealed.get(&call)
     }
 
-    /// Who reacted to each message that has reactions, by cursor, then by reaction code (task T341a).
-    pub fn reactions(&self) -> &BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>> {
+    /// Who reacted to each message that has reactions, by cursor, then by reaction (task T341a).
+    pub fn reactions(&self) -> &BTreeMap<u64, BTreeMap<Reaction, BTreeSet<String>>> {
         &self.reactions
     }
 

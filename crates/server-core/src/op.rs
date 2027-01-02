@@ -10,7 +10,8 @@
 //! - tag 5 `Edit`: `str slug | str actor | u64 target | str text | u64 now_ms`
 //! - tag 6 `Delete`: `str slug | str actor | u64 target`
 //! - tag 7 `MarkRead`: `str slug | str user | u64 cursor`
-//! - tag 19 `React` (task T341a): `str slug | str actor | u64 target | u8 reaction | u8 on (0 or 1) | u64 now_ms`
+//! - tag 19 `React` (task T341a): `str slug | str actor | u64 target | reaction | u8 on (0 or 1) | u64 now_ms`,
+//!   the reaction as `crewcraft_proto::reaction` writes it
 //! - tag 29 `Pin` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1) | u64 now_ms`
 //! - tag 30 `SaveMessage` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1)`; a personal reference only
 //! - tag 31 `MarkUnread` (task T344): `str slug | str user | u64 target`; the concrete live target selected at acceptance
@@ -67,6 +68,54 @@
 //! - tag 69 `PeopleGroup` (T520): `str name | str person | u8 on (0 or 1)`: this person is in the group of that name, which
 //!   is made with its first person and gone with its last, or no longer
 //! - tag 70 `DropFile` (T530): `16 file id`: this uploaded file, which no message carries, is gone
+//! - tag 71 `Team` (T533): `u64 now_ms | str owner | str name | u32 count | count x str person`: a team with its General
+//!   room and its people
+//! - tag 72 `TeamChannel` (T533): `u64 now_ms | str team | str actor | str name`: `actor` added a channel to the team with
+//!   this short name
+//! - tag 73 `TeamName` (T533): the same fields: `actor` gave the team this name
+//! - tag 74 `PrivateChannel` (T536): the same fields: `actor` added a private channel to the team, with only them in it
+//! - tag 75 `ShareChannel` (T539): `u64 now_ms | str room | str team | str actor | u8 on (0 or 1)`: `actor` let everyone in
+//!   the team into this channel of another, or no longer
+//! - tag 76 `Library` (T541): `u64 now_ms | str room | str actor | change | u8 copied (0 or 1) | [16 file id]`: one change
+//!   to the room's library, as `proto::library` writes it; `copied` with the id of the file its version has
+//! - tag 77 `LibraryDrop` (T541): `str room | u32 entry`: this entry of the bin is gone for good, with what was in it
+//! - tag 78 `LibraryShare` (T544): `u64 now_ms | str room | str actor | 16 share | u8 what` and: 1 made `u32 entry | u8 may_save
+//!   (0 or 1) | u8 days`; 2 ended; 3 opened for the first time; 4 saved `u16 seen | 16 source | 16 file`
+//! - tag 79 `Suggest` (T553): `u64 number | u64 now_ms | u64 quoted (0 none) | str by | str person | str room | str key |
+//!   str text | str note`: a service suggests a message to a person; `Later` or `LaterEnded` with its number decides it
+//! - tag 80 `TeamLike` (T556): the fields of a `Team`, then `u32 count | count x (str name | str topic | str posting)`: a team
+//!   made with these channels, General first
+//! - tag 81 `WorkHours` (T559): `str user | u8 days | u16 from | u16 to | i16 offset`: when this person works (`work_hours`);
+//!   all 0: they do not say
+//! - tag 82 `Card` (T560): `str person | u8 by_operator (0 or 1) | details`: what the operator, or the person, gives of their
+//!   details from now on, as `crewcraft_proto::directory::write_details` writes them;
+//! - tag 83 `Picture` (T561): `str person | u8 has (0 or 1) | with 1: 32 bytes`: the SHA-256 of the person's profile picture from
+//!   now on, or that they have none
+//! - tag 84 (T563): `Later` of a message that is sent again: what tag 61 has, then `u8 every | u16 n | n x u64 at_ms`: the times
+//!   after `at_ms`. A `SentLater` of it makes the first of them its next time
+//! - tag 85 `CallRoles` (T565): `str slug | u64 call | str actor | u64 now_ms | u8 only | u32 count | count x str`: what only
+//!   presenters may do in the call from now on (bits of `crewcraft_proto::call_roles`), and who presents
+//! - tag 86 `LookedAfter` (T574): as tag 45 `Member`, made by an administrator of the server, who need not be in the room
+//! - tag 87 `Keep` (T577): `u64 now_ms | str slug (empty: the server) | u32 days`: how long messages are kept there from now
+//!   on; 0 is forever, and `u32::MAX` that the room has no period of its own
+//! - tag 88 `Hold` (T577): `u64 now_ms | str case | u8 what | str which`: 1 holds the person `which` for the case, 2 the room,
+//!   3 everything, and 0 ends the case
+//! - tag 89 `Old` (T577): `str slug | u32 told | u32 count | count x u64 cursor`: these messages were older than they are kept
+//!   and are gone; the room got a `Deleted` event for the last `told` of them
+//! - tag 90 `CallReport` (T580): `u32 day (since 1970, UTC) | report`: how the sound of a call that started that day was for
+//!   one of its people, as in `crewcraft_proto::call_report`. Not who, and not which call
+//! - tag 91 `ServicePostFiles` (T635): `str slug | str author | str key | str text | u64 now_ms | u8 count | count x 16 file`: a
+//!   service account's post with files, and the key it was made for, in one record
+//! - tag 92 `Sticker` (T641): `u64 now_ms | str actor | 16 file | u8 kept`, and with 1 `str by | str name | u8 kind | 32 sha256 |
+//!   u32 size | u32 width | u32 height`: the server has this sticker from now on; with 0 no longer
+//! - tag 93 `Tab` (T645): `u64 now_ms | str slug | str actor | change`: a tab of the room was added, renamed, moved or removed,
+//!   or its notes were saved, as `crewcraft_proto::tabs::write_ask` writes it
+//! - tag 95 `CallGroups` (T652): `str slug | u64 call | str actor | u64 now_ms | u64 ends_ms | u32 count | count x (str person | u8
+//!   group)`: who is in which small group of a call from then on, and when everybody comes back, 0 for when somebody says so
+//! - tag 96 `Rule` (T656): `u8 doing | who`, as `crewcraft_proto::rules::write_who` writes it: whom the organization lets do this
+//!   from now on
+//! - tag 94 `Venue` (T648): `u64 now_ms | str actor | u32 venue | u8 kept`, and with 1 `str name | u16 seats`: this is a place to
+//!   meet from now on; with 0 no longer
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -78,19 +127,37 @@
 //! - tag 40 `Meeting` (task T370a, docs/MEETINGS.md): `u8 kind | str slug | u64 meeting | fields`; kind 1 scheduled:
 //!   `str actor | u64 now_ms | u64 start_ms | u16 duration | str title | str agenda`; kind 2 edited: `str actor | u64
 //!   now_ms | u64 version | u64 start_ms | u16 duration | str title | str agenda`; kind 3 cancelled: `str actor | u64
-//!   now_ms | u64 version`; kind 4 call linked: `u64 call`
+//!   now_ms | u64 version`; kind 4 call linked: `u64 call`; kind 5 notes saved (task T558): `str actor | u64 now_ms | u64
+//!   version | str text`; kind 6 roles chosen (task T566): `str actor | u64 now_ms | u8 only | u32 count | count x str`, as in
+//!   tag 85; kind 7 a series made (task T569), `meeting` the first of it: `str actor | u64 now_ms | u8 every | u16 duration |
+//!   str title | str agenda | u32 count | count x u64 start_ms`; kind 8 several of a series changed, `meeting` the first of
+//!   them: `str actor | u64 now_ms | u16 duration | str title | str agenda | u32 count | count x (u64 meeting | u64
+//!   start_ms)`; kind 9 several of a series cancelled: `str actor | u64 now_ms | u32 count | count x u64 meeting`; kind 10
+//!   whether somebody comes (task T570): `str actor | u64 now_ms | u8 answer | u32 count | count x u64 meeting`; kind 11 a
+//!   series planned anew (task T646), `meeting` the first that stays: `str actor | u64 now_ms | u8 every | u16 duration | str
+//!   title | str agenda | u32 count | count x (u64 meeting | u64 start_ms) | u32 count | count x u64 meeting, cancelled | u32
+//!   count | count x u64 start_ms, each a new meeting`. Each that 8, 9 and 11 name is one version further;
+//!   kind 12 another start that somebody proposes (task T647): `str actor | u64 now_ms | u64 start_ms`, 0 to take it back;
+//!   kind 13 which place meetings have (task T648): `str actor | u64 now_ms | u32 venue | u8 how | u32 count | count x u64 meeting`
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
-//!   × (u8 reaction | str person)`, the message an imported one quotes and everyone who reacted to it
+//!   × (reaction | str person)`, the message an imported one quotes and everyone who reacted to it
 //! - tag 34, continuing archives (task T352), then `u8 kind`: kind 1 `ArchiveDirect`: `str slug`, an archive room that
 //!   was a one-to-one conversation in its source; kind 2 `Continue`: `str archive | str actor | u8 direct (0 or 1) |
 //!   u32 count | count × str person | u64 now_ms`, the archive continued by `actor` and who it makes sure are members;
 //!   `direct` with one person puts them in the group room of the people outside the pair
 
+use crewcraft_proto::answers::Answer;
+use crewcraft_proto::later::Every;
 use crewcraft_proto::message::CodecError;
+use crewcraft_proto::reaction::Reaction;
+use crewcraft_proto::series::About;
 
+use crate::keeping::{Held, Period};
+use crate::library::shares::Sharing;
 use crate::room::Role;
+use crewcraft_proto::rules::{Doing, Who, read_who, write_who};
 
 /// One meeting record (task T370a), all under journal tag 40.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,10 +170,48 @@ pub enum MeetingOp {
     Cancelled { slug: String, meeting: u64, actor: String, now_ms: u64, version: u64 },
     /// The room's call `call` was joined through the meeting.
     Call { slug: String, meeting: u64, call: u64 },
+    /// `actor` saved the meeting's notes, which are then `text` at `version` (task T558).
+    Notes { slug: String, meeting: u64, actor: String, now_ms: u64, version: u64, text: String },
+    /// `actor` chose who will do what in the meeting (task T566, `meeting_roles`).
+    Roles { slug: String, meeting: u64, actor: String, now_ms: u64, only: u8, presenters: Vec<String> },
+    /// Meetings that repeat were scheduled together, one at each of `starts`; `meeting` is the first, the others count on
+    /// from it (task T569, `series`).
+    SeriesMade { slug: String, meeting: u64, actor: String, now_ms: u64, every: Every, about: About, starts: Vec<u64> },
+    /// Several meetings of a series, each with its new start, are `about` this from now on. `meeting` is the first of them.
+    SeriesChanged { slug: String, meeting: u64, actor: String, now_ms: u64, about: About, meetings: Vec<(u64, u64)> },
+    /// Several meetings of a series are cancelled. `meeting` is the first of them.
+    SeriesCancelled { slug: String, meeting: u64, actor: String, now_ms: u64, meetings: Vec<u64> },
+    /// A series goes on differently (task T646): several of its meetings stay, each with its new start, others are `cancelled`, and
+    /// there is a new one at each of `starts`. `meeting` is the first that stays.
+    SeriesPlanned {
+        slug: String,
+        meeting: u64,
+        actor: String,
+        now_ms: u64,
+        every: Every,
+        about: About,
+        meetings: Vec<(u64, u64)>,
+        cancelled: Vec<u64>,
+        starts: Vec<u64>,
+    },
+    /// `actor` said whether they come to `meetings`, or took that back (task T570, `answers`). `meeting` is one of those asked.
+    Answered { slug: String, meeting: u64, actor: String, now_ms: u64, answer: Option<Answer>, meetings: Vec<u64> },
+    /// The actor proposes that it begins at `start_ms`, or with 0 takes back what they proposed (task T647).
+    Proposed { slug: String, meeting: u64, actor: String, now_ms: u64, start_ms: u64 },
+    /// `meetings`, the first of which is `meeting`, have this place to meet, or no longer (task T648).
+    Venue { slug: String, meeting: u64, actor: String, now_ms: u64, venue: u32, how: crate::venues::Booked, meetings: Vec<u64> },
 }
 
 /// Longest string field, in bytes.
 pub const MAX_STR: usize = 1 << 16;
+
+/// What a channel of a `TeamLike` record is given: `topic` and `posting` as `Describe` has them, empty for none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewChannel {
+    pub name: String,
+    pub topic: String,
+    pub posting: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
@@ -115,6 +220,71 @@ pub enum Op {
         owner: String,
         name: String,
         people: Vec<String>,
+        now_ms: u64,
+    },
+    /// A team made with its first people, in one record (task T533, `teams`).
+    Team {
+        owner: String,
+        name: String,
+        people: Vec<String>,
+        now_ms: u64,
+    },
+    /// A team made with its first people and `channels`, General first: those another team had (task T556).
+    TeamLike {
+        owner: String,
+        name: String,
+        people: Vec<String>,
+        channels: Vec<NewChannel>,
+        now_ms: u64,
+    },
+    /// `actor` added the channel `name` to the team whose short name is `team`.
+    TeamChannel {
+        team: String,
+        actor: String,
+        name: String,
+        now_ms: u64,
+    },
+    /// `actor` added the private channel `name` to the team (task T536). They are the first in it.
+    PrivateChannel {
+        team: String,
+        actor: String,
+        name: String,
+        now_ms: u64,
+    },
+    /// `actor` let everyone in `team` into the channel `room` of another team, or no longer (task T539).
+    ShareChannel {
+        room: String,
+        team: String,
+        actor: String,
+        on: bool,
+        now_ms: u64,
+    },
+    /// `actor` changed the library of `room`; a new version has the file `file` (task T541).
+    Library {
+        room: String,
+        actor: String,
+        now_ms: u64,
+        change: crewcraft_proto::library::Change,
+        file: Option<[u8; 16]>,
+    },
+    /// `actor` did this to the link `share` to a document of `room` (task T544).
+    LibraryShare {
+        room: String,
+        actor: String,
+        now_ms: u64,
+        share: [u8; 16],
+        what: Sharing,
+    },
+    /// What was deleted from the library long ago is gone (task T541).
+    LibraryDrop {
+        room: String,
+        entry: u32,
+    },
+    /// `actor` gave the team the name `name`.
+    TeamName {
+        team: String,
+        actor: String,
+        name: String,
         now_ms: u64,
     },
     /// `actor` opened their direct message with `person`, which is made if the two have none (task T318).
@@ -130,6 +300,35 @@ pub enum Op {
         person: String,
         change: crewcraft_proto::members::MemberChange,
         now_ms: u64,
+    },
+    /// The administrator `actor` of the server, who need not be in the room, took `person` out of `slug` or gave them another
+    /// role there (task T574).
+    LookedAfter {
+        slug: String,
+        actor: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
+        now_ms: u64,
+    },
+    /// How long messages are kept in `room`, or without one wherever no room has a period of its own; without a `period` the room
+    /// has none any more (task T577).
+    Keep {
+        room: String,
+        period: Option<Period>,
+        now_ms: u64,
+    },
+    /// The case `case` holds `what`, or ends (task T577).
+    Hold {
+        case: String,
+        what: Option<Held>,
+        now_ms: u64,
+    },
+    /// The messages at `messages` were older than they are kept, and are gone. The room got a `Deleted` event for the last `told`
+    /// of them (task T577).
+    Old {
+        slug: String,
+        messages: Vec<u64>,
+        told: u32,
     },
     /// `actor` gave the room `slug` the name or the topic `text`, and the room got the line that says so (task T319c).
     Describe {
@@ -166,6 +365,16 @@ pub enum Op {
         quoted: u64,
         text: String,
         now_ms: u64,
+    },
+    /// The service account `author` posted `text` with `files` for its own `key` (task T635). It replays as the `PostFiles` it
+    /// is, as `ServicePost` does as a `Post`.
+    ServicePostFiles {
+        slug: String,
+        author: String,
+        key: String,
+        text: String,
+        now_ms: u64,
+        files: Vec<[u8; 16]>,
     },
     /// `person`'s own room `name` for the notices of `service`, made in place of any they had (task T621).
     NoticeRoom {
@@ -291,7 +500,7 @@ pub enum Op {
         slug: String,
         key: String,
         quoted: u64,
-        reactions: Vec<(u8, String)>,
+        reactions: Vec<(Reaction, String)>,
     },
     /// A call started (task T360a1).
     CallStart {
@@ -319,12 +528,35 @@ pub enum Op {
         call: u64,
         ended_ms: u64,
     },
+    /// Who may do what in a call, from now on (task T565, `call_roles`).
+    CallRoles {
+        slug: String,
+        call: u64,
+        actor: String,
+        only: u8,
+        presenters: Vec<String>,
+        now_ms: u64,
+    },
+    /// Who is in which small group of a call, from now on (task T652, `call_groups`).
+    CallGroups {
+        slug: String,
+        call: u64,
+        actor: String,
+        ends_ms: u64,
+        places: Vec<(String, u8)>,
+        now_ms: u64,
+    },
+    /// Whom the organization lets do something, from now on (task T656, `rules`).
+    Rule {
+        doing: Doing,
+        who: Who,
+    },
     /// A reaction added or taken back (task T341a).
     React {
         slug: String,
         actor: String,
         target: u64,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
         now_ms: u64,
     },
@@ -387,6 +619,48 @@ pub enum Op {
         user: String,
         absence: Option<crewcraft_proto::presence::Absence>,
     },
+    /// When a person works from now on, or that they do not say (task T559).
+    WorkHours {
+        user: String,
+        hours: Option<crewcraft_proto::work_hours::Hours>,
+    },
+    /// How the sound of a call that started on this day was for one of its people (task T580, `call_reports`).
+    CallReport {
+        day: u32,
+        report: crewcraft_proto::call_report::CallReport,
+    },
+    /// All the details the operator, or the person, gives of the person from now on (task T560, `directory`).
+    Card {
+        person: String,
+        by_operator: bool,
+        details: crewcraft_proto::directory::Details,
+    },
+    /// The person's profile picture from now on, by its SHA-256 (task T561, `pictures`).
+    Picture {
+        person: String,
+        sha256: Option<[u8; 32]>,
+    },
+    /// The server has this sticker from now on, or no longer (task T641, `stickers`).
+    Sticker {
+        file: [u8; 16],
+        actor: String,
+        now_ms: u64,
+        kept: Option<crate::stickers::Kept>,
+    },
+    /// This is a place to meet from now on, or no longer (task T648, `venues`).
+    Venue {
+        venue: u32,
+        actor: String,
+        now_ms: u64,
+        kept: Option<crate::venues::Kept>,
+    },
+    /// A change of a room's tabs or of the notes of one (task T645, `tabs`).
+    Tab {
+        slug: String,
+        actor: String,
+        now_ms: u64,
+        change: crewcraft_proto::tabs::TabAsk,
+    },
     /// A person is in a named group, or no longer (task T520).
     PeopleGroup {
         name: String,
@@ -415,6 +689,13 @@ pub enum Op {
     Later {
         number: u64,
         kept: crate::later::Kept,
+    },
+    /// The service at `by` suggests a message to a person, who may send it (task T553).
+    Suggest {
+        number: u64,
+        by: String,
+        suggest: crewcraft_proto::suggestions::Suggest,
+        now_ms: u64,
     },
     /// An uploaded file that no message carries is gone (task T530).
     DropFile {
@@ -558,6 +839,62 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
             out.extend_from_slice(&until_ms.to_be_bytes());
         }
+        Op::WorkHours { user, hours } => {
+            out.push(WORK_HOURS);
+            encode_str(&mut out, user)?;
+            crewcraft_proto::work_hours::write_hours(&mut out, hours.as_ref())?;
+        }
+        Op::CallReport { day, report } => {
+            out.push(CALL_REPORT);
+            out.extend_from_slice(&day.to_be_bytes());
+            crewcraft_proto::call_report::write_report(&mut out, report)?;
+        }
+        Op::Card { person, by_operator, details } => {
+            out.push(CARD);
+            encode_str(&mut out, person)?;
+            out.push(u8::from(*by_operator));
+            crewcraft_proto::directory::write_details(&mut out, details)?;
+        }
+        Op::Sticker { file, actor, now_ms, kept } => {
+            out.push(STICKER);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(file);
+            out.push(u8::from(kept.is_some()));
+            if let Some(kept) = kept {
+                encode_str(&mut out, &kept.by)?;
+                encode_str(&mut out, &kept.name)?;
+                out.push(kept.kind as u8);
+                out.extend_from_slice(&kept.sha256);
+                for number in [kept.size, kept.width, kept.height] {
+                    out.extend_from_slice(&number.to_be_bytes());
+                }
+            }
+        }
+        Op::Venue { venue, actor, now_ms, kept } => {
+            out.push(VENUE);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&venue.to_be_bytes());
+            out.push(u8::from(kept.is_some()));
+            if let Some(kept) = kept {
+                encode_str(&mut out, &kept.name)?;
+                out.extend_from_slice(&kept.seats.to_be_bytes());
+            }
+        }
+        Op::Tab { slug, actor, now_ms, change } => {
+            out.push(TAB);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            crewcraft_proto::tabs::write_ask(&mut out, change)?;
+        }
+        Op::Picture { person, sha256 } => {
+            out.push(PICTURE);
+            encode_str(&mut out, person)?;
+            out.push(u8::from(sha256.is_some()));
+            out.extend_from_slice(sha256.as_ref().map(<[u8; 32]>::as_slice).unwrap_or_default());
+        }
         Op::Absence { user, absence } => {
             out.push(ABSENCE);
             encode_str(&mut out, user)?;
@@ -569,9 +906,9 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, person)?;
             out.push(u8::from(*on));
         }
-        Op::Later { number, kept: crate::later::Kept { author, draft, stopped } } => {
+        Op::Later { number, kept: crate::later::Kept { author, draft, repeat, stopped } } => {
             let count = u8::try_from(draft.files.len()).map_err(|_| CodecError::FieldLength)?;
-            out.push(LATER);
+            out.push(if repeat.is_some() { REPEATING } else { LATER });
             out.extend_from_slice(&number.to_be_bytes());
             encode_str(&mut out, author)?;
             encode_str(&mut out, &draft.room)?;
@@ -582,6 +919,11 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(count);
             out.extend(draft.files.iter().flatten());
             out.push(stopped.map_or(0, crewcraft_proto::later::Stopped::code));
+            if let Some(repeat) = repeat {
+                out.push(repeat.every.code());
+                out.extend_from_slice(&u16::try_from(repeat.times.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+                out.extend(repeat.times.iter().flat_map(|at_ms| at_ms.to_be_bytes()));
+            }
         }
         Op::Poll { poll, post } => {
             let post = encode_op(post)?;
@@ -611,6 +953,15 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
         Op::DropFile { file } => {
             out.push(DROP_FILE);
             out.extend_from_slice(file);
+        }
+        Op::Suggest { number, by, suggest, now_ms } => {
+            out.push(SUGGEST);
+            out.extend_from_slice(&number.to_be_bytes());
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.extend_from_slice(&suggest.quoted.unwrap_or(0).to_be_bytes());
+            [by, &suggest.person, &suggest.room, &suggest.key, &suggest.text, &suggest.note]
+                .into_iter()
+                .try_for_each(|field| encode_str(&mut out, field))?;
         }
         Op::LaterEnded { number } => {
             out.push(LATER_ENDED);
@@ -698,6 +1049,31 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&call.to_be_bytes());
             out.extend_from_slice(&ended_ms.to_be_bytes());
         }
+        Op::CallRoles { slug, call, actor, only, presenters, now_ms } => {
+            out.push(CALL_ROLES);
+            encode_str(&mut out, slug)?;
+            out.extend_from_slice(&call.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_roles(&mut out, *only, presenters)?;
+        }
+        Op::Rule { doing, who } => {
+            out.extend_from_slice(&[RULE, doing.code()]);
+            write_who(&mut out, who).map_err(|_| CodecError::FieldLength)?;
+        }
+        Op::CallGroups { slug, call, actor, ends_ms, places, now_ms } => {
+            out.push(CALL_GROUPS);
+            encode_str(&mut out, slug)?;
+            out.extend_from_slice(&call.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.extend_from_slice(&ends_ms.to_be_bytes());
+            out.extend_from_slice(&u32::try_from(places.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for (person, group) in places {
+                encode_str(&mut out, person)?;
+                out.push(*group);
+            }
+        }
         Op::ImportRoom { key, name } => {
             out.push(IMPORT_ROOM);
             encode_str(&mut out, key)?;
@@ -749,7 +1125,7 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&quoted.to_be_bytes());
             out.extend_from_slice(&u16::try_from(reactions.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
             for (reaction, person) in reactions {
-                out.push(*reaction);
+                reaction.write(&mut out)?;
                 encode_str(&mut out, person)?;
             }
         }
@@ -758,7 +1134,7 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, slug)?;
             encode_str(&mut out, actor)?;
             out.extend_from_slice(&target.to_be_bytes());
-            out.push(*reaction);
+            reaction.write(&mut out)?;
             out.push(u8::from(*on));
             out.extend_from_slice(&now_ms.to_be_bytes());
         }
@@ -815,14 +1191,83 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
             files.iter().for_each(|(file, source)| out.extend_from_slice(&[*file, *source].concat()));
         }
-        Op::CreateGroup { owner, name, people, now_ms } => {
-            out.push(CREATE_GROUP);
+        Op::CreateGroup { owner, name, people, now_ms }
+        | Op::Team { owner, name, people, now_ms }
+        | Op::TeamLike { owner, name, people, now_ms, .. } => {
+            out.push(match op {
+                Op::Team { .. } => TEAM,
+                Op::TeamLike { .. } => TEAM_LIKE,
+                _ => CREATE_GROUP,
+            });
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_str(&mut out, owner)?;
             encode_str(&mut out, name)?;
             out.extend_from_slice(&u32::try_from(people.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
             for person in people {
                 encode_str(&mut out, person)?;
+            }
+            if let Op::TeamLike { channels, .. } = op {
+                out.extend_from_slice(&u32::try_from(channels.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+                for text in channels.iter().flat_map(|channel| [&channel.name, &channel.topic, &channel.posting]) {
+                    encode_str(&mut out, text)?;
+                }
+            }
+        }
+        Op::ShareChannel { room, team, actor, on, now_ms } => {
+            out.push(SHARE_CHANNEL);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for text in [room, team, actor] {
+                encode_str(&mut out, text)?;
+            }
+            out.push(u8::from(*on));
+        }
+        Op::Library { room, actor, now_ms, change, file } => {
+            out.push(LIBRARY);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, room)?;
+            encode_str(&mut out, actor)?;
+            crewcraft_proto::library::write_change(&mut out, change)?;
+            out.push(u8::from(file.is_some()));
+            out.extend_from_slice(file.as_ref().map_or(&[][..], |file| file));
+        }
+        Op::LibraryShare { room, actor, now_ms, share, what } => {
+            out.push(LIBRARY_SHARE);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, room)?;
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(share);
+            match what {
+                Sharing::Make { entry, may_save, days } => {
+                    out.push(1);
+                    out.extend_from_slice(&entry.to_be_bytes());
+                    out.extend_from_slice(&[u8::from(*may_save), *days]);
+                }
+                Sharing::End => out.push(2),
+                Sharing::Open => out.push(3),
+                Sharing::Save { seen, source, file } => {
+                    out.push(4);
+                    out.extend_from_slice(&seen.to_be_bytes());
+                    out.extend_from_slice(source);
+                    out.extend_from_slice(file);
+                }
+            }
+        }
+        Op::LibraryDrop { room, entry } => {
+            out.push(LIBRARY_DROP);
+            encode_str(&mut out, room)?;
+            out.extend_from_slice(&entry.to_be_bytes());
+        }
+        Op::TeamChannel { team, actor, name, now_ms }
+        | Op::PrivateChannel { team, actor, name, now_ms }
+        | Op::TeamName { team, actor, name, now_ms } => {
+            out.push(match op {
+                Op::TeamName { .. } => TEAM_NAME,
+                Op::PrivateChannel { .. } => PRIVATE_CHANNEL,
+                _ => TEAM_CHANNEL,
+            });
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for text in [team, actor, name] {
+                encode_str(&mut out, text)?;
             }
         }
         Op::Direct { actor, person, now_ms } => {
@@ -831,13 +1276,44 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, actor)?;
             encode_str(&mut out, person)?;
         }
-        Op::Member { slug, actor, person, change, now_ms } => {
-            out.push(MEMBER);
+        Op::Member { slug, actor, person, change, now_ms } | Op::LookedAfter { slug, actor, person, change, now_ms } => {
+            out.push(if matches!(op, Op::Member { .. }) { MEMBER } else { LOOKED_AFTER });
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_str(&mut out, slug)?;
             encode_str(&mut out, actor)?;
             encode_str(&mut out, person)?;
             out.push(change.code());
+        }
+        Op::Keep { room, period, now_ms } => {
+            out.push(KEEP);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, room)?;
+            let days = match period {
+                Some(Period::Forever) => 0,
+                Some(Period::Days(days)) => *days,
+                None => u32::MAX,
+            };
+            out.extend_from_slice(&days.to_be_bytes());
+        }
+        Op::Hold { case, what, now_ms } => {
+            out.push(HOLD);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, case)?;
+            let (code, which) = match what {
+                None => (0, ""),
+                Some(Held::Person(person)) => (1, person.as_str()),
+                Some(Held::Room(room)) => (2, room.as_str()),
+                Some(Held::Everything) => (3, ""),
+            };
+            out.push(code);
+            encode_str(&mut out, which)?;
+        }
+        Op::Old { slug, messages, told } => {
+            out.push(OLD);
+            encode_str(&mut out, slug)?;
+            out.extend_from_slice(&told.to_be_bytes());
+            out.extend_from_slice(&u32::try_from(messages.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            messages.iter().for_each(|cursor| out.extend_from_slice(&cursor.to_be_bytes()));
         }
         Op::Describe { slug, actor, what, text, now_ms } => {
             out.push(DESCRIBE);
@@ -870,6 +1346,17 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&quoted.to_be_bytes());
             encode_str(&mut out, text)?;
             out.extend_from_slice(&now_ms.to_be_bytes());
+        }
+        Op::ServicePostFiles { slug, author, key, text, now_ms, files } => {
+            out.push(SERVICE_POST_FILES);
+            for field in [slug, author, key, text] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
+            for file in files {
+                out.extend_from_slice(file);
+            }
         }
         Op::NoticeRoom { service, person, name } => {
             out.push(NOTICE_ROOM);
@@ -1030,6 +1517,49 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Status { user, choice, text, until_ms })
         }
+        WORK_HOURS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let hours = crewcraft_proto::work_hours::read_hours(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::WorkHours { user, hours })
+        }
+        CALL_REPORT => {
+            let day = u32::from_be_bytes(decode_array(bytes, &mut pos)?);
+            let report = crewcraft_proto::call_report::read_report(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::CallReport { day, report })
+        }
+        CARD => {
+            let person = decode_str(bytes, &mut pos)?;
+            let by_operator = match bytes.get(pos) {
+                None => return Err(CodecError::Truncated),
+                Some(0) => false,
+                Some(1) => true,
+                Some(other) => return Err(CodecError::BadKind(*other)),
+            };
+            pos += 1;
+            let details = crewcraft_proto::directory::read_details(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Card { person, by_operator, details })
+        }
+        PICTURE => {
+            let person = decode_str(bytes, &mut pos)?;
+            let sha256 = match bytes.get(pos..) {
+                None | Some([]) => return Err(CodecError::Truncated),
+                Some([0]) => None,
+                Some([1, rest @ ..]) if rest.len() < 32 => return Err(CodecError::Truncated),
+                Some([1, rest @ ..]) => Some(rest.try_into().map_err(|_| CodecError::TrailingBytes)?),
+                Some([0, ..]) => return Err(CodecError::TrailingBytes),
+                Some([other, ..]) => return Err(CodecError::BadKind(*other)),
+            };
+            Ok(Op::Picture { person, sha256 })
+        }
         ABSENCE => {
             let user = decode_str(bytes, &mut pos)?;
             let absence = crewcraft_proto::presence::read_absence(bytes, &mut pos)?;
@@ -1049,7 +1579,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             };
             Ok(Op::PeopleGroup { name, person, on })
         }
-        LATER => {
+        tag @ (LATER | REPEATING) => {
             let number = decode_u64(bytes, &mut pos)?;
             let author = decode_str(bytes, &mut pos)?;
             let room = decode_str(bytes, &mut pos)?;
@@ -1062,11 +1592,19 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<_, _>>()?;
             let [stopped] = decode_array::<1>(bytes, &mut pos)?;
             let stopped = if stopped == 0 { None } else { Some(crewcraft_proto::later::Stopped::from_code(stopped)?) };
+            let repeat = if tag == REPEATING {
+                let every = crewcraft_proto::later::Every::from_code(decode_array::<1>(bytes, &mut pos)?[0])?;
+                let count = u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?);
+                let times = (0..count).map(|_| decode_u64(bytes, &mut pos)).collect::<Result<_, _>>()?;
+                Some(crewcraft_proto::later::Repeat { every, times })
+            } else {
+                None
+            };
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
             let draft = crewcraft_proto::later::Draft { room, at_ms, importance, quoted, text, files };
-            Ok(Op::Later { number, kept: crate::later::Kept { author, draft, stopped } })
+            Ok(Op::Later { number, kept: crate::later::Kept { author, draft, repeat, stopped } })
         }
         POLL => {
             let question = decode_str(bytes, &mut pos)?;
@@ -1273,7 +1811,8 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             let slug = decode_str(bytes, &mut pos)?;
             let actor = decode_str(bytes, &mut pos)?;
             let target = decode_u64(bytes, &mut pos)?;
-            let [reaction, on] = decode_array::<2>(bytes, &mut pos)?;
+            let reaction = Reaction::read(bytes, &mut pos)?;
+            let [on] = decode_array::<1>(bytes, &mut pos)?;
             let on = match on {
                 0 => false,
                 1 => true,
@@ -1337,6 +1876,38 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::CallEnd { slug, call, ended_ms })
+        }
+        CALL_ROLES => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let call = decode_u64(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let (only, presenters) = decode_roles(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::CallRoles { slug, call, actor, only, presenters, now_ms })
+        }
+        RULE => {
+            let [code] = decode_array::<1>(bytes, &mut pos)?;
+            let doing = Doing::from_code(code).ok_or(CodecError::BadKind(code))?;
+            let who = read_who(bytes, &mut pos).map_err(|_| CodecError::BadKind(code))?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Rule { doing, who })
+        }
+        CALL_GROUPS => {
+            let (slug, call) = (decode_str(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?);
+            let (actor, now_ms) = (decode_str(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?);
+            let ends_ms = decode_u64(bytes, &mut pos)?;
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let mut place = || Ok((decode_str(bytes, &mut pos)?, u8::from_be_bytes(decode_array::<1>(bytes, &mut pos)?)));
+            let places = (0..count).map(|_| place()).collect::<Result<_, CodecError>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::CallGroups { slug, call, actor, ends_ms, places, now_ms })
         }
         IMPORT_ROOM => {
             let key = decode_str(bytes, &mut pos)?;
@@ -1408,7 +1979,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             let count = u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?);
             let mut reactions = Vec::new();
             for _ in 0..count {
-                let [reaction] = decode_array::<1>(bytes, &mut pos)?;
+                let reaction = Reaction::read(bytes, &mut pos)?;
                 reactions.push((reaction, decode_str(bytes, &mut pos)?));
             }
             if pos != bytes.len() {
@@ -1416,7 +1987,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ImportDetails { slug, key, quoted, reactions })
         }
-        CREATE_GROUP => {
+        CREATE_GROUP | TEAM | TEAM_LIKE => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let owner = decode_str(bytes, &mut pos)?;
             let name = decode_str(bytes, &mut pos)?;
@@ -1426,10 +1997,103 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             for _ in 0..count {
                 people.push(decode_str(bytes, &mut pos)?);
             }
+            let mut channels = Vec::new();
+            if tag == TEAM_LIKE {
+                for _ in 0..u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?) {
+                    let (name, topic) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+                    channels.push(NewChannel { name, topic, posting: decode_str(bytes, &mut pos)? });
+                }
+            }
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
-            Ok(Op::CreateGroup { owner, name, people, now_ms })
+            Ok(match tag {
+                TEAM => Op::Team { owner, name, people, now_ms },
+                TEAM_LIKE => Op::TeamLike { owner, name, people, channels, now_ms },
+                _ => Op::CreateGroup { owner, name, people, now_ms },
+            })
+        }
+        SHARE_CHANNEL => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (room, team, actor) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            let on = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => false,
+                [1] => true,
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ShareChannel { room, team, actor, on, now_ms })
+        }
+        LIBRARY => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (room, actor) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            let change = crewcraft_proto::library::read_change(bytes, &mut pos)?;
+            let file = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => None,
+                [1] => Some(decode_array::<16>(bytes, &mut pos)?),
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Library { room, actor, now_ms, change, file })
+        }
+        SUGGEST => {
+            let [number, now_ms, quoted] = [decode_u64(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?];
+            let mut field = || decode_str(bytes, &mut pos);
+            let (by, person, room, key, text, note) = (field()?, field()?, field()?, field()?, field()?, field()?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            let quoted = Some(quoted).filter(|quoted| *quoted != 0);
+            Ok(Op::Suggest { number, by, suggest: crewcraft_proto::suggestions::Suggest { person, room, quoted, key, text, note }, now_ms })
+        }
+        LIBRARY_SHARE => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (room, actor) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            let share = decode_array::<16>(bytes, &mut pos)?;
+            let what = match decode_array::<1>(bytes, &mut pos)? {
+                [1] => {
+                    let entry = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+                    match decode_array::<2>(bytes, &mut pos)? {
+                        [may_save @ (0 | 1), days] => Sharing::Make { entry, may_save: may_save == 1, days },
+                        [other, _] => return Err(CodecError::BadKind(other)),
+                    }
+                }
+                [2] => Sharing::End,
+                [3] => Sharing::Open,
+                [4] => Sharing::Save {
+                    seen: u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?),
+                    source: decode_array::<16>(bytes, &mut pos)?,
+                    file: decode_array::<16>(bytes, &mut pos)?,
+                },
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LibraryShare { room, actor, now_ms, share, what })
+        }
+        LIBRARY_DROP => {
+            let (room, entry) = (decode_str(bytes, &mut pos)?, u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?));
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LibraryDrop { room, entry })
+        }
+        TEAM_CHANNEL | TEAM_NAME | PRIVATE_CHANNEL => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (team, actor, name) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(match tag {
+                TEAM_NAME => Op::TeamName { team, actor, name, now_ms },
+                PRIVATE_CHANNEL => Op::PrivateChannel { team, actor, name, now_ms },
+                _ => Op::TeamChannel { team, actor, name, now_ms },
+            })
         }
         DIRECT => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
@@ -1440,7 +2104,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Direct { actor, person, now_ms })
         }
-        MEMBER => {
+        MEMBER | LOOKED_AFTER => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let slug = decode_str(bytes, &mut pos)?;
             let actor = decode_str(bytes, &mut pos)?;
@@ -1450,7 +2114,50 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
-            Ok(Op::Member { slug, actor, person, change, now_ms })
+            Ok(match tag {
+                MEMBER => Op::Member { slug, actor, person, change, now_ms },
+                _ => Op::LookedAfter { slug, actor, person, change, now_ms },
+            })
+        }
+        KEEP => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let room = decode_str(bytes, &mut pos)?;
+            let period = match u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?) {
+                0 => Some(Period::Forever),
+                u32::MAX => None,
+                days => Some(Period::Days(days)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Keep { room, period, now_ms })
+        }
+        HOLD => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let case = decode_str(bytes, &mut pos)?;
+            let [code] = decode_array::<1>(bytes, &mut pos)?;
+            let which = decode_str(bytes, &mut pos)?;
+            let what = match code {
+                0 => None,
+                1 => Some(Held::Person(which)),
+                2 => Some(Held::Room(which)),
+                3 => Some(Held::Everything),
+                _ => return Err(CodecError::BadKind(code)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Hold { case, what, now_ms })
+        }
+        OLD => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let told = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let messages: Vec<u64> = (0..count).map(|_| decode_u64(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Old { slug, messages, told })
         }
         DESCRIBE => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
@@ -1501,6 +2208,68 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::ServiceReply { slug, author, key, quoted, text, now_ms })
+        }
+        SERVICE_POST_FILES => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<Vec<_>, _>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServicePostFiles { slug, author, key, text, now_ms, files })
+        }
+        STICKER => {
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let file = decode_array(bytes, &mut pos)?;
+            let kept = match decode_array(bytes, &mut pos)? {
+                [0] => None,
+                [1] => {
+                    let by = decode_str(bytes, &mut pos)?;
+                    let name = decode_str(bytes, &mut pos)?;
+                    let [kind] = decode_array(bytes, &mut pos)?;
+                    let kind = crewcraft_proto::stickers::Kind::from_number(kind).ok_or(CodecError::BadKind(kind))?;
+                    let sha256 = decode_array(bytes, &mut pos)?;
+                    let mut number = || Ok(u32::from_be_bytes(decode_array(bytes, &mut pos)?));
+                    let (size, width, height) = (number()?, number()?, number()?);
+                    Some(crate::stickers::Kept { by, name, kind, sha256, size, width, height })
+                }
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Sticker { file, actor, now_ms, kept })
+        }
+        VENUE => {
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let venue = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let kept = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => None,
+                [1] => {
+                    Some(crate::venues::Kept { name: decode_str(bytes, &mut pos)?, seats: u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?) })
+                }
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Venue { venue, actor, now_ms, kept })
+        }
+        TAB => {
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let change = crewcraft_proto::tabs::read_ask(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Tab { slug, actor, now_ms, change })
         }
         NOTICE_ROOM => {
             let service = decode_str(bytes, &mut pos)?;
@@ -1633,6 +2402,52 @@ const ABSENCE: u8 = 68;
 const PEOPLE_GROUP: u8 = 69;
 /// The tag of `Op::DropFile` (task T530).
 const DROP_FILE: u8 = 70;
+/// The tags of `Op::Team`, `Op::TeamChannel` and `Op::TeamName` (task T533).
+const TEAM: u8 = 71;
+const TEAM_CHANNEL: u8 = 72;
+const TEAM_NAME: u8 = 73;
+/// The tag of `Op::PrivateChannel` (task T536).
+const PRIVATE_CHANNEL: u8 = 74;
+/// The tag of `Op::ShareChannel` (task T539).
+const SHARE_CHANNEL: u8 = 75;
+/// The tags of `Op::Library` and `Op::LibraryDrop` (task T541).
+const LIBRARY: u8 = 76;
+const LIBRARY_DROP: u8 = 77;
+/// The tag of `Op::LibraryShare` (task T544).
+const LIBRARY_SHARE: u8 = 78;
+/// The tag of `Op::Suggest` (task T553).
+const SUGGEST: u8 = 79;
+/// The tag of `Op::TeamLike` (task T556).
+const TEAM_LIKE: u8 = 80;
+/// The tag of `Op::WorkHours` (task T559).
+const WORK_HOURS: u8 = 81;
+/// The tag of `Op::Card` (task T560).
+const CARD: u8 = 82;
+/// The tag of `Op::Picture` (task T561).
+const PICTURE: u8 = 83;
+const REPEATING: u8 = 84;
+/// The tag of `Op::CallRoles` (task T565).
+const CALL_ROLES: u8 = 85;
+/// The tag of `Op::LookedAfter` (task T574).
+const LOOKED_AFTER: u8 = 86;
+/// The tags of `Op::Keep`, `Op::Hold` and `Op::Old` (task T577).
+const KEEP: u8 = 87;
+const HOLD: u8 = 88;
+const OLD: u8 = 89;
+/// The tag of `Op::CallReport` (task T580).
+const CALL_REPORT: u8 = 90;
+/// The tag of `Op::ServicePostFiles` (task T635).
+const SERVICE_POST_FILES: u8 = 91;
+/// The tag of `Op::Sticker` (task T641).
+const STICKER: u8 = 92;
+/// The tag of `Op::Tab` (task T645).
+const TAB: u8 = 93;
+/// The tag of `Op::Venue` (task T648).
+const VENUE: u8 = 94;
+/// The tag of `Op::CallGroups` (task T652).
+const CALL_GROUPS: u8 = 95;
+/// The tag of `Op::Rule` (task T656).
+const RULE: u8 = 96;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -1853,13 +2668,114 @@ fn encode_meeting(out: &mut Vec<u8>, record: &MeetingOp) -> Result<(), CodecErro
             out.extend_from_slice(&meeting.to_be_bytes());
             out.extend_from_slice(&call.to_be_bytes());
         }
+        MeetingOp::Notes { slug, meeting, actor, now_ms, version, text } => {
+            out.push(5);
+            encode_str(out, slug)?;
+            out.extend_from_slice(&meeting.to_be_bytes());
+            encode_str(out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.extend_from_slice(&version.to_be_bytes());
+            encode_str(out, text)?;
+        }
+        MeetingOp::Roles { slug, meeting, actor, now_ms, only, presenters } => {
+            out.push(6);
+            encode_str(out, slug)?;
+            out.extend_from_slice(&meeting.to_be_bytes());
+            encode_str(out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_roles(out, *only, presenters)?;
+        }
+        MeetingOp::SeriesMade { slug, meeting, actor, now_ms, every, about, starts } => {
+            encode_series_head(out, 7, (slug, *meeting, actor, *now_ms))?;
+            out.push(every.code());
+            encode_about(out, about)?;
+            encode_numbers(out, starts.iter().map(|start_ms| [*start_ms]))?;
+        }
+        MeetingOp::SeriesChanged { slug, meeting, actor, now_ms, about, meetings } => {
+            encode_series_head(out, 8, (slug, *meeting, actor, *now_ms))?;
+            encode_about(out, about)?;
+            encode_numbers(out, meetings.iter().map(|(meeting, start_ms)| [*meeting, *start_ms]))?;
+        }
+        MeetingOp::SeriesCancelled { slug, meeting, actor, now_ms, meetings } => {
+            encode_series_head(out, 9, (slug, *meeting, actor, *now_ms))?;
+            encode_numbers(out, meetings.iter().map(|meeting| [*meeting]))?;
+        }
+        MeetingOp::Answered { slug, meeting, actor, now_ms, answer, meetings } => {
+            encode_series_head(out, 10, (slug, *meeting, actor, *now_ms))?;
+            out.push(answer.map_or(0, Answer::code));
+            encode_numbers(out, meetings.iter().map(|meeting| [*meeting]))?;
+        }
+        MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings, cancelled, starts } => {
+            encode_series_head(out, 11, (slug, *meeting, actor, *now_ms))?;
+            out.push(every.code());
+            encode_about(out, about)?;
+            encode_numbers(out, meetings.iter().map(|(meeting, start_ms)| [*meeting, *start_ms]))?;
+            encode_numbers(out, cancelled.iter().map(|meeting| [*meeting]))?;
+            encode_numbers(out, starts.iter().map(|start_ms| [*start_ms]))?;
+        }
+        MeetingOp::Proposed { slug, meeting, actor, now_ms, start_ms } => {
+            encode_series_head(out, 12, (slug, *meeting, actor, *now_ms))?;
+            out.extend_from_slice(&start_ms.to_be_bytes());
+        }
+        MeetingOp::Venue { slug, meeting, actor, now_ms, venue, how, meetings } => {
+            encode_series_head(out, 13, (slug, *meeting, actor, *now_ms))?;
+            out.extend_from_slice(&venue.to_be_bytes());
+            out.push(how.code());
+            encode_numbers(out, meetings.iter().map(|meeting| [*meeting]))?;
+        }
     }
     Ok(())
 }
 
+fn encode_series_head(out: &mut Vec<u8>, kind: u8, (slug, meeting, actor, now_ms): (&str, u64, &str, u64)) -> Result<(), CodecError> {
+    out.push(kind);
+    encode_str(out, slug)?;
+    out.extend_from_slice(&meeting.to_be_bytes());
+    encode_str(out, actor)?;
+    out.extend_from_slice(&now_ms.to_be_bytes());
+    Ok(())
+}
+
+/// `u16 duration | str title | str agenda`.
+fn encode_about(out: &mut Vec<u8>, about: &About) -> Result<(), CodecError> {
+    out.extend_from_slice(&about.duration.to_be_bytes());
+    encode_str(out, &about.title)?;
+    encode_str(out, &about.agenda)
+}
+
+fn decode_about(bytes: &[u8], pos: &mut usize) -> Result<About, CodecError> {
+    let duration = u16::from_be_bytes(decode_array::<2>(bytes, pos)?);
+    Ok(About { duration, title: decode_str(bytes, pos)?, agenda: decode_str(bytes, pos)? })
+}
+
+/// `u32 count | count x N numbers`.
+fn encode_numbers<const N: usize>(out: &mut Vec<u8>, all: impl ExactSizeIterator<Item = [u64; N]>) -> Result<(), CodecError> {
+    out.extend_from_slice(&u32::try_from(all.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+    all.flatten().for_each(|number| out.extend_from_slice(&number.to_be_bytes()));
+    Ok(())
+}
+
+fn decode_numbers<T>(bytes: &[u8], pos: &mut usize, one: impl Fn(&[u8], &mut usize) -> Result<T, CodecError>) -> Result<Vec<T>, CodecError> {
+    let count = u32::from_be_bytes(decode_array::<4>(bytes, pos)?);
+    (0..count).map(|_| one(bytes, pos)).collect()
+}
+
+/// `u8 only | u32 count | count x str`.
+fn encode_roles(out: &mut Vec<u8>, only: u8, presenters: &[String]) -> Result<(), CodecError> {
+    out.push(only);
+    out.extend_from_slice(&u32::try_from(presenters.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+    presenters.iter().try_for_each(|person| encode_str(out, person))
+}
+
+fn decode_roles(bytes: &[u8], pos: &mut usize) -> Result<(u8, Vec<String>), CodecError> {
+    let [only] = decode_array::<1>(bytes, pos)?;
+    let count = u32::from_be_bytes(decode_array::<4>(bytes, pos)?);
+    Ok((only, (0..count).map(|_| decode_str(bytes, pos)).collect::<Result<_, _>>()?))
+}
+
 fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError> {
     let [kind] = decode_array::<1>(bytes, pos)?;
-    if !(1..=4).contains(&kind) {
+    if !(1..=13).contains(&kind) {
         return Err(CodecError::BadKind(kind));
     }
     let slug = decode_str(bytes, pos)?;
@@ -1870,9 +2786,49 @@ fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError
     }
     let actor = decode_str(bytes, pos)?;
     let now_ms = decode_u64(bytes, pos)?;
+    if kind == 6 {
+        let (only, presenters) = decode_roles(bytes, pos)?;
+        return Ok(MeetingOp::Roles { slug, meeting, actor, now_ms, only, presenters });
+    }
+    match kind {
+        7 => {
+            let [every] = decode_array::<1>(bytes, pos)?;
+            let (every, about) = (Every::from_code(every)?, decode_about(bytes, pos)?);
+            return Ok(MeetingOp::SeriesMade { slug, meeting, actor, now_ms, every, about, starts: decode_numbers(bytes, pos, decode_u64)? });
+        }
+        8 => {
+            let about = decode_about(bytes, pos)?;
+            let meetings = decode_numbers(bytes, pos, |bytes, pos| Ok((decode_u64(bytes, pos)?, decode_u64(bytes, pos)?)))?;
+            return Ok(MeetingOp::SeriesChanged { slug, meeting, actor, now_ms, about, meetings });
+        }
+        9 => return Ok(MeetingOp::SeriesCancelled { slug, meeting, actor, now_ms, meetings: decode_numbers(bytes, pos, decode_u64)? }),
+        10 => {
+            let [answer] = decode_array::<1>(bytes, pos)?;
+            let answer = Answer::from_code(answer)?;
+            return Ok(MeetingOp::Answered { slug, meeting, actor, now_ms, answer, meetings: decode_numbers(bytes, pos, decode_u64)? });
+        }
+        11 => {
+            let [every] = decode_array::<1>(bytes, pos)?;
+            let (every, about) = (Every::from_code(every)?, decode_about(bytes, pos)?);
+            let meetings = decode_numbers(bytes, pos, |bytes, pos| Ok((decode_u64(bytes, pos)?, decode_u64(bytes, pos)?)))?;
+            let (cancelled, starts) = (decode_numbers(bytes, pos, decode_u64)?, decode_numbers(bytes, pos, decode_u64)?);
+            return Ok(MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings, cancelled, starts });
+        }
+        12 => return Ok(MeetingOp::Proposed { slug, meeting, actor, now_ms, start_ms: decode_u64(bytes, pos)? }),
+        13 => {
+            let venue = u32::from_be_bytes(decode_array::<4>(bytes, pos)?);
+            let [how] = decode_array::<1>(bytes, pos)?;
+            let how = crate::venues::Booked::from_code(how).ok_or(CodecError::BadKind(how))?;
+            return Ok(MeetingOp::Venue { slug, meeting, actor, now_ms, venue, how, meetings: decode_numbers(bytes, pos, decode_u64)? });
+        }
+        _ => {}
+    }
     let version = if kind == 1 { 1 } else { decode_u64(bytes, pos)? };
     if kind == 3 {
         return Ok(MeetingOp::Cancelled { slug, meeting, actor, now_ms, version });
+    }
+    if kind == 5 {
+        return Ok(MeetingOp::Notes { slug, meeting, actor, now_ms, version, text: decode_str(bytes, pos)? });
     }
     let start_ms = decode_u64(bytes, pos)?;
     let duration = u16::from_be_bytes(decode_array::<2>(bytes, pos)?);
@@ -2072,10 +3028,68 @@ mod room_settings_tests {
 mod new_room_tests {
     use super::*;
 
+    fn suggestion() -> crewcraft_proto::suggestions::Suggest {
+        crewcraft_proto::suggestions::Suggest {
+            person: "ana@example.org".into(),
+            room: "plans".into(),
+            quoted: Some(3),
+            key: "k".into(),
+            text: "Yes, Friday".into(),
+            note: "They asked twice".into(),
+        }
+    }
+
     #[test]
     fn records_of_new_rooms_round_trip_and_refuse_partial_and_trailing_bytes() -> Result<(), CodecError> {
         let people = vec!["bo@example.org".into(), "cy@example.org".into()];
         let group = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
+        let team = Op::Team { owner: "ana@example.org".into(), name: "Crew".into(), people: vec!["bo@example.org".into()], now_ms: 7 };
+        let like = Op::TeamLike {
+            owner: "ana@example.org".into(),
+            name: "Crew".into(),
+            people: vec!["bo@example.org".into()],
+            channels: vec![NewChannel { name: "General".into(), topic: "All of us".into(), posting: String::new() }],
+            now_ms: 7,
+        };
+        let channel = Op::TeamChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Site".into(), now_ms: 7 };
+        let private = Op::PrivateChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Pay".into(), now_ms: 7 };
+        let shared = Op::ShareChannel { room: "crew-site".into(), team: "office".into(), actor: "ana@example.org".into(), on: true, now_ms: 7 };
+        let library = |change, file| Op::Library { room: "plans".into(), actor: "ana@example.org".into(), now_ms: 7, change, file };
+        let put = library(crewcraft_proto::library::Change::NewVersion { entry: 3, seen: 1, file: [1; 16] }, Some([2; 16]));
+        let deleted = library(crewcraft_proto::library::Change::Delete { entry: 3 }, None);
+        let dropped = Op::LibraryDrop { room: "plans".into(), entry: 3 };
+        let link = |what| Op::LibraryShare { room: "plans".into(), actor: "ana@example.org".into(), now_ms: 7, share: [4; 16], what };
+        let linked = link(Sharing::Make { entry: 3, may_save: true, days: 9 });
+        let saved = link(Sharing::Save { seen: 1, source: [1; 16], file: [2; 16] });
+        let (opened, ended) = (link(Sharing::Open), link(Sharing::End));
+        let hours = crewcraft_proto::work_hours::Hours { days: 3, from: 480, to: 1020, offset: -90 };
+        let works = |hours| Op::WorkHours { user: "ana@example.org".into(), hours };
+        let mut details = crewcraft_proto::directory::Details::default();
+        details.set(crewcraft_proto::directory::Field::Title, "Dispatcher");
+        let card = |by_operator| Op::Card { person: "ana@example.org".into(), by_operator, details: details.clone() };
+        let sticker = |kept: bool| Op::Sticker {
+            file: [3; 16],
+            actor: "ana@example.org".into(),
+            now_ms: 7,
+            kept: kept.then(|| crate::stickers::Kept {
+                by: "ana@example.org".into(),
+                name: "Party".into(),
+                kind: crewcraft_proto::stickers::Kind::Gif,
+                sha256: [7; 32],
+                size: 9,
+                width: 8,
+                height: 6,
+            }),
+        };
+        let venue = |kept: bool| Op::Venue {
+            venue: 4,
+            actor: "ana@example.org".into(),
+            now_ms: 7,
+            kept: kept.then(|| crate::venues::Kept { name: "North room".into(), seats: 8 }),
+        };
+        let tab = |change| Op::Tab { slug: "plans".into(), actor: "ana@example.org".into(), now_ms: 7, change };
+        let suggested = Op::Suggest { number: 4, by: "service:helper".into(), suggest: suggestion(), now_ms: 7 };
+        let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
         let service_post =
             Op::ServicePost { slug: "invoices".into(), author: "service:billing".into(), key: "inv-1".into(), text: "Invoice 1".into(), now_ms: 9 };
@@ -2098,6 +3112,14 @@ mod new_room_tests {
             text: "Billed".into(),
             now_ms: 9,
         };
+        let service_files = Op::ServicePostFiles {
+            slug: "invoices".into(),
+            author: "service:billing".into(),
+            key: "inv-2".into(),
+            text: "Invoice 2".into(),
+            now_ms: 9,
+            files: vec![[1; 16], [2; 16]],
+        };
         let linked_room = Op::LinkedRoom {
             service: "service:tickets".into(),
             record: "ticket-118".into(),
@@ -2106,7 +3128,60 @@ mod new_room_tests {
             now_ms: 9,
         };
         let drop_file = Op::DropFile { file: [7; 16] };
-        for op in [group, direct, drop_file, service_post, notice_room, linked_room, quote, service_reads, service_reply] {
+        let keep = Op::Keep { room: "hours".into(), period: Some(Period::Days(30)), now_ms: 9 };
+        let hold = Op::Hold { case: "2026-7".into(), what: Some(Held::Person("ana@example.org".into())), now_ms: 9 };
+        let old = Op::Old { slug: "hours".into(), messages: vec![2, 5], told: 1 };
+        let report = crewcraft_proto::call_report::CallReport {
+            reached: crewcraft_proto::call_report::Reached::Connected,
+            waited_ms: 700,
+            connected_s: 60,
+            poor_s: 5,
+            cuts: 1,
+            microphone: crewcraft_proto::call_report::Worked::Denied,
+            speaker: crewcraft_proto::call_report::Worked::Yes,
+        };
+        for op in [
+            Op::CallReport { day: 20_000, report },
+            Op::Rule { doing: Doing::CreateRooms, who: Who::Only(vec!["leads".into()]) },
+            keep,
+            hold,
+            old,
+            group,
+            team,
+            like,
+            channel,
+            private,
+            shared,
+            put,
+            deleted,
+            dropped,
+            linked,
+            saved,
+            opened,
+            ended,
+            named,
+            direct,
+            drop_file,
+            service_post,
+            notice_room,
+            linked_room,
+            quote,
+            service_reads,
+            service_reply,
+            service_files,
+            suggested,
+            works(Some(hours)),
+            works(None),
+            card(true),
+            card(false),
+            sticker(true),
+            venue(true),
+            venue(false),
+            tab(crewcraft_proto::tabs::TabAsk::Save { tab: 3, version: 8, text: "Hinge".into() }),
+            sticker(false),
+            Op::Picture { person: "ana@example.org".into(), sha256: Some([7; 32]) },
+            Op::Picture { person: "ana@example.org".into(), sha256: None },
+        ] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

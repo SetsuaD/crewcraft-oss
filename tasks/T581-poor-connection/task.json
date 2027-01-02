@@ -1,0 +1,29 @@
+{
+  "id": "T581-poor-connection",
+  "title": "A call says when its connection is poor",
+  "crate": "crewcraft",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/call_report.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t451_call_bar.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/CALLS.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-media-server/tests/t581_poor_connection.rs",
+  "test_cmd": "cargo test -p crewcraft-media-server --test t581_poor_connection",
+  "depends_on": [
+    "T580-call-quality"
+  ],
+  "spec": "While a call's connection is poor, the person in it is told what that does: the others do not hear all they say, they do not hear all the others say, or what is said arrives late. The limits are those of the reports (T580): one frame in 20 missing either way, or 0.4 seconds there and back, looked at every 5 seconds. It is said when two looks in a row saw it, and until two in a row did not; not that the others miss anything while the person is muted. The call bar and the call's own window show it in a polite live region, `crewcraft call` prints it, and both say when the connection is good again. Without a connection only 'Connecting the sound...' is said.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/call_report.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "crates/desktop-ui/src/call_bar.rs"
+  ]
+}

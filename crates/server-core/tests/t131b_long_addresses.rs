@@ -134,7 +134,7 @@ fn every_push_with_an_address_carries_the_longest_one_and_can_be_cut_for_an_olde
     let pushes = [
         Push::Posted { room: room.clone(), cursor: 1, author: author.clone(), html: text.clone(), mentions: vec![author.clone(); 2] },
         Push::Edited { room: room.clone(), cursor: 1, target: 1, html: text.clone(), mentions: vec![author.clone()] },
-        Push::Reacted { room: room.clone(), cursor: 1, target: 1, author: author.clone(), reaction: 1, on: true },
+        Push::Reacted { room: room.clone(), cursor: 1, target: 1, author: author.clone(), reaction: 1.into(), on: true },
         Push::Continued { room: room.clone(), cursor: 1, archive: room.clone(), author: author.clone(), text: text.clone() },
         Push::CallLine { room: room.clone(), cursor: 1, call: 1, ended: false, author: author.clone(), text: text.clone() },
         Push::CallKeys { room: room.clone(), cursor: 0, call: 1, keys: vec![(author.clone(), [1; 32])] },
@@ -163,7 +163,8 @@ fn every_push_with_an_address_carries_the_longest_one_and_can_be_cut_for_an_olde
         assert_eq!(decode_request(&encode_request(1, &request).unwrap()).unwrap().1, request);
     }
     // An address is never cut inside a character.
-    let mut push = Push::Reacted { room: "r".into(), cursor: 1, target: 1, author: String::from("x") + &"é".repeat(40), reaction: 1, on: true };
+    let mut push =
+        Push::Reacted { room: "r".into(), cursor: 1, target: 1, author: String::from("x") + &"é".repeat(40), reaction: 1.into(), on: true };
     shorten_addresses(&mut push);
     assert!(matches!(&push, Push::Reacted { author, .. } if author.len() == 63));
 }

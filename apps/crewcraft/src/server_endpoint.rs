@@ -192,6 +192,16 @@ impl ServerEndpoint {
         Self::fetch(&link.server(), &link.server_name(), link.root_sha256(), timeout)
     }
 
+    /// The link that lets somebody join this server with the invitation `code` (task T572): the server by the name its
+    /// certificate has, at the port this app uses. `None` when they do not make a link.
+    pub fn invitation_link(&self, code: &str, organization: bool) -> Option<String> {
+        let port = self.address.rsplit_once(':')?.1;
+        let name = &self.server_name_text;
+        let server = if name.contains(':') { format!("[{name}]:{port}") } else { format!("{name}:{port}") };
+        let link = InvitationLink::new(&server, EnrollmentCode::parse(code).ok()?, self.fingerprint).ok()?;
+        Some(link.with_signin(organization.then_some(crewcraft_enroll::SignInWay::Organization)).to_string())
+    }
+
     fn resolve(&self) -> Result<Vec<SocketAddr>, LabError> {
         resolve(&self.address)
     }

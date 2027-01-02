@@ -354,11 +354,9 @@ fn enrolled_devices_share_activity_and_seen_state_across_restarts() {
             && item.parent == Some(parent)
             && item.kind == ActivityKind::Message { mentioned: false, replied: true }
     }));
-    assert!(
-        all.items
-            .iter()
-            .any(|item| { item.room == *room && item.actor == BOB && item.target == parent && item.kind == ActivityKind::Reaction { reaction: 1 } })
-    );
+    assert!(all.items.iter().any(|item| {
+        item.room == *room && item.actor == BOB && item.target == parent && item.kind == ActivityKind::Reaction { reaction: 1.into() }
+    }));
     let missed = all.items.iter().find(|item| item.kind == ActivityKind::MissedCall).unwrap();
     assert_eq!((&missed.room, missed.actor.as_str(), missed.target), (room, BOB, call));
     assert!(missed.at_ms > call_started);

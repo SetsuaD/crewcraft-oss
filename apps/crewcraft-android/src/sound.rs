@@ -152,6 +152,16 @@ impl PhoneSound for SystemSound {
         }
     }
 
+    /// The others are quiet meanwhile. No service: a voice message is recorded only while the app is in front.
+    fn recording(&self, on: bool) {
+        with_activity(&self.app, "take or give back the audio focus", |env, activity| focus(env, activity, on).map(Some));
+        let mut held = self.held();
+        if !on {
+            held.questions.clear();
+        }
+        self.keep(&mut held, on.then_some(SCREEN_ON));
+    }
+
     fn may_listen(&self, ask: bool) -> bool {
         // The notification says that the app listens, and leads back to the call.
         let notices = (AndroidApp::sdk_version() >= ASKS_FOR_NOTIFICATIONS_SDK).then_some(POST_NOTIFICATIONS);

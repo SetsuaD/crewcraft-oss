@@ -3,7 +3,7 @@
 //! program does (RFC 5322 headers, MIME parts, base64) with small readers written here, not with the implementation.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use crewcraft_client_core::invitation::{Invitation, InvitationError, Method, Person, ics, message};
+use crewcraft_client_core::invitation::{Invitation, InvitationError, Method, Person, ics, message, text};
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 
 const START_MS: u64 = 1_800_025_200_000;
@@ -37,6 +37,7 @@ fn invitation(title: &str) -> Invitation {
         message: "Looking forward to it.".to_owned(),
         link: link(),
         stamp_ms: STAMP_MS,
+        offset_seconds: 0,
     }
 }
 
@@ -238,4 +239,18 @@ fn a_cancellation_does_not_ask_anybody_to_join() {
     let (_, content) = leaves(&fields, &body).remove(0);
     let text = String::from_utf8(base64_decode(&content)).unwrap();
     assert!(text.contains("cancelled") && text.contains("Looking forward to it.") && !text.contains(CODE), "{text}");
+}
+
+/// T370r: the organizer reads their own time, and everybody else can work out theirs.
+#[test]
+fn the_text_gives_the_time_where_the_organizer_is_and_in_utc() {
+    let mut inv = invitation("Planning");
+    assert!(text(&inv, Method::Request).unwrap().contains("Fri, 15 January 2027, 15:00 to 15:45 UTC\n"));
+    inv.offset_seconds = -6 * 60 * 60;
+    assert!(text(&inv, Method::Request).unwrap().contains("Fri, 15 January 2027, 09:00 to 09:45 (UTC-06:00)\nThat is 15:00 UTC.\n"));
+    // Where it is another day already.
+    inv.offset_seconds = 11 * 60 * 60 + 30 * 60;
+    assert!(text(&inv, Method::Request).unwrap().contains("Sat, 16 January 2027, 02:30 to 03:15 (UTC+11:30)\n"));
+    inv.offset_seconds = i32::MAX;
+    assert_eq!(text(&inv, Method::Request), Err(InvitationError::BadTime));
 }

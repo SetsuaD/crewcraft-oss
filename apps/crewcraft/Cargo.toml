@@ -20,6 +20,8 @@ chacha20poly1305.workspace = true
 # Start with the system (T355): the entry the tray item and the `start-with-system` command turn on and off.
 crewcraft-autostart.workspace = true
 crewcraft-client-core.workspace = true
+# The libraries in the file manager of this computer (T549).
+crewcraft-dav.workspace = true
 crewcraft-desktop-ui.workspace = true
 crewcraft-enroll.workspace = true
 # The crewcraft:// link an iPhone opens the app with (T423): its link inbox is plain Rust (PhoneApp takes from it and
@@ -32,24 +34,34 @@ crewcraft-proto.workspace = true
 crewcraft-audio.workspace = true
 # The sound of a call: its session with the media server (T449, T451).
 crewcraft-call-media.workspace = true
+# A call's datagrams over a TCP connection (T363d).
+crewcraft-media-pace.workspace = true
 # Its microphone and speaker (T450); a phone asks the person first (T455).
 crewcraft-sound.workspace = true
 # Its camera and the video codec (T458).
 crewcraft-video.workspace = true
-# Call keys: sealing sender keys and SFrame (T360d3).
-crewcraft-sframe = { path = "../../crates/sframe" }
+# Call keys (T360d3).
+crewcraft-call-crypto.workspace = true
 crewcraft-strict-toml.workspace = true
+# The command line names the themes a server hands out (T653).
+crewcraft-theme.workspace = true
 crewcraft-tls.workspace = true
 # Only for the self-test (feature `selftest`): it answers the authenticator step itself.
 crewcraft-totp = { workspace = true, optional = true }
 crewcraft-ui-model.workspace = true
+# The app's own newer version, from its server (T599).
+crewcraft-update.workspace = true
 # The OS key store behind one small API; each platform's store is its own crate below, so no other backend is built.
 keyring-core = "1.0.1"
+# The device's emoji font (src/device_fonts.rs, T642): what eframe's system_fonts looks through the device's fonts with.
+fontique = { version = "0.13", default-features = false, features = ["system", "fontconfig-dlopen"] }
 png = "0.18"
 rand_core.workspace = true
 rcgen.workspace = true
 rpassword = "7.5.4"
 rustls.workspace = true
+# Reading the emails that go into a room (T636): headers, encodings, character sets, and an HTML mail's text.
+mail-parser = { version = "0.11.9", features = ["full_encoding"] }
 # What `service read` prints (T622b); already in the build through crewcraft-oidc.
 serde_json = "1"
 sha2.workspace = true
@@ -61,27 +73,30 @@ zeroize.workspace = true
 crewcraft-notify.workspace = true
 
 # The window. default_fonts stays off (docs/CLEAN-ROOM.md rule 3): crewcraft-desktop-ui installs the bundled Inter.
+# system_fonts (on every system, T642) draws what Inter does not have, such as emoji, with the device's own fonts.
 # Desktop: wgpu first, glow (OpenGL) as the fallback, the screen reader, and copy and paste with other programs.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wgpu", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wgpu", "wayland", "x11", "system_fonts"] }
 
 # On Android (apps/crewcraft-android, T401): OpenGL ES through glow, under Android's NativeActivity. eframe's
 # screen-reader support needs GameActivity (Java) on Android, so it is left out there for now.
 [target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "android-native-activity"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "android-native-activity", "system_fonts"] }
 
-# iOS (src/ios.rs, task T421): wgpu on Metal only (glutin has no iOS backend); the window's safe area and the
-# on-screen keyboard's frame are read from UIKit through its Rust bindings (the crates winit and egui-winit already
+# iOS (src/ios.rs, task T421): wgpu on Metal only (glutin has no iOS backend), and VoiceOver through AccessKit (T582).
+# The window's safe area and the on-screen keyboard's frame are read from UIKit through its Rust bindings (the crates winit and egui-winit already
 # use on iOS; they declare Apple's own functions, nothing is compiled from C).
 [target.'cfg(target_os = "ios")'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu", "system_fonts"] }
 # The window's warnings and errors (eframe, winit, wgpu) on standard error, which is the app's log on iOS.
 log = { version = "0.4", features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSEnumerator", "NSSet", "NSThread"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "objc2-core-foundation",
+    "UIAccessibility",
     "UIApplication",
+    "UIFontMetrics",
     "UIGeometry",
     "UIKeyboardLayoutGuide",
     "UILayoutGuide",
@@ -101,6 +116,10 @@ security-framework = { version = "3.7", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.30.1", default-features = false, features = ["signal", "term"] }
 
+# The computer's file chooser (src/file_chooser.rs, T585) needs to know the window it belongs to.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.raw-window-handle]
+version = "0.6"
+
 # How long the computer has lain unused (src/computer_use.rs, T482). On Linux it asks through x11rb and zbus, which winit
 # and the key store use already; it links no C library there.
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
@@ -110,35 +129,42 @@ system-idle-time = "1.0.4"
 # (pure Rust, with RustCrypto for the session encryption; not the libdbus backend, which links C).
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
+# How Windows is set to show programs (src/device_look.rs, T583): the crate crewcraft-autostart already uses.
+winreg = { version = "0.56", default-features = false }
 # The window eframe opens, for the taskbar's icon (src/badge.rs, T490): the version eframe uses.
 winit = { version = "0.30", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The Dock's badge (src/badge.rs, T490), through the bindings eframe and tray-icon use.
+# The Dock's badge (src/badge.rs, T490) and how macOS is set to show programs (src/device_look.rs, T584), through the bindings eframe and tray-icon use.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 apple-native-keyring-store = { version = "1.0.2", default-features = false, features = ["keychain"] }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", default-features = false, features = ["rt-async-io-crypto-rust"] }
 # The tray icon on Linux (src/tray.rs): StatusNotifierItem and dbusmenu served over D-Bus in Rust, the same zbus as
-# the key store above.
+# the key store above. The desktop's file chooser (src/file_chooser/portal.rs, T585) answers over it too, with addresses to
+# decode.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+percent-encoding = "2.3"
 
 # The tray icon on Windows and macOS (src/tray.rs). Default features off: they add GTK and libappindicator, which
 # are for Linux and link C; Linux uses its own StatusNotifierItem instead.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
+# The file chooser there (src/file_chooser.rs, T585). Not on Linux, where it loads the C library libdbus: there the app asks
+# the desktop's portal through zbus.
+rfd = { version = "0.18", default-features = false }
+pollster = "1.0"
 
 [dev-dependencies]
+crewcraft-sframe = { path = "../../crates/sframe" }
 # T611g: the PKCE challenge recomputed in the test.
 base64.workspace = true
 crewcraft-admission.workspace = true
 crewcraft-pki.workspace = true
 crewcraft-server-core.workspace = true
-# The built-in theme file, as a base for test addons (T314).
-crewcraft-theme.workspace = true
 crewcraft-totp.workspace = true
 # The window, driven headless for the T405 test (as crewcraft-desktop-ui's own tests do).
 egui_kittest = "0.38"

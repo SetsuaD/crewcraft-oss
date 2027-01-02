@@ -1,6 +1,7 @@
 //! A moderator's way into rooms they are not in (task T495): a list of the server's rooms, and what is written in one.
 //!
-//! Owns: what a moderator asks for and the frame with the answer. Announced by `more::LOOK_INTO`. Used by the server's
+//! Owns: what a moderator asks for and the frame with the answer. Announced by `more::LOOK_INTO`. A service that its
+//! server's operator lets look (task T554) asks the same without that, and is shown no direct message. Used by the server's
 //! connection, which writes each answer to the audit log before it is sent, and by the client's session.
 //!
 //! Wire (integers big-endian; `str` is a `u16` byte length then UTF-8):

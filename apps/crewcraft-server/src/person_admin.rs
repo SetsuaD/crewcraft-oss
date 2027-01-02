@@ -14,6 +14,7 @@
 //! - `person.reset <email>`
 //! - `person.left <email> <rooms they were taken out of>` (task T507), after `person.reset`
 //! - `person.moderator <email> <on or off>` (task T486)
+//! - `person.administrator <email> <on or off>` (task T572)
 //! - `person.archives <email> <rooms they were put in>` (task T496)
 
 use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
@@ -83,6 +84,17 @@ pub fn moderator<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_
     if changed {
         let now = if on { "is a moderator" } else { "is no longer a moderator" };
         record.operator(&format!("{email} {now}"), &["person.moderator", email, if on { "on" } else { "off" }])?;
+    }
+    Ok(changed)
+}
+
+/// Make the person an administrator of the server, or no longer (task T572). `Ok(false)` when they were that already.
+pub fn administrator<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, email: &str, on: bool) -> Result<bool, String> {
+    person(email)?;
+    let changed = accounts.set_administrator(email, on).map_err(|error| explain(email, &error))?;
+    if changed {
+        let now = if on { "is an administrator" } else { "is no longer an administrator" };
+        record.operator(&format!("{email} {now}"), &["person.administrator", email, if on { "on" } else { "off" }])?;
     }
     Ok(changed)
 }

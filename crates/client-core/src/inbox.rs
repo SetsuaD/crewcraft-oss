@@ -105,6 +105,14 @@ impl Inbox {
             self.views.get_mut(&room)?.set_call_keys(call, keys);
             return Some((Apply::Duplicate, Notify::None));
         }
+        if let Push::CallGuests { room, call, guests, .. } = push {
+            self.views.get_mut(&room)?.set_call_guests(call, guests);
+            return Some((Apply::Duplicate, Notify::None));
+        }
+        if let Push::CallRung { room, call, number, by, .. } = push {
+            self.views.get_mut(&room)?.set_rung(call, number, by);
+            return Some((Apply::Duplicate, Notify::None));
+        }
         if let Push::CallSealed { room, call, from, kid, sealed, .. } = push {
             self.views.get_mut(&room)?.add_sealed(call, from, kid, sealed);
             return Some((Apply::Duplicate, Notify::None));
@@ -196,6 +204,8 @@ impl Inbox {
             | Push::CallState { .. }
             | Push::CallKeys { .. }
             | Push::CallSealed { .. }
+            | Push::CallGuests { .. }
+            | Push::CallRung { .. }
             | Push::Pinned { .. }
             | Push::ReadState { .. }
             | Push::GuestLobbyState { .. }

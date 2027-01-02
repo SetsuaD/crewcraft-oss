@@ -1,4 +1,4 @@
-//! The app's call keys (docs/CALLS.md end-to-end encryption, task T360d3): a state machine with no I/O, driven by
+//! One person's keys for one call (docs/CALLS.md end-to-end encryption, task T360d3): a state machine with no I/O, driven by
 //! what the server last said about the call (its participants' call keys and the boxes sealed to this person), and
 //! returning the requests to send.
 //!
@@ -8,15 +8,20 @@
 //! under the next key id, sealed again to everyone still there), so the person who left never gets it; open every box
 //! sealed to this person once. Someone who shows another call key left and came back, or went on with another device:
 //! they start anew, their key ids included, so nothing of theirs from before is kept. When that is this person, this
-//! device is no longer the one in the call ([`CallCrypto::replaced`]). Called by the worker (`worker.rs`); calls
+//! device is no longer the one in the call ([`CallCrypto::replaced`]). What is done with a picture's frames is in [`Sealed`] and [`PictureSender`]. Called by the app's worker (`apps/crewcraft/src/worker.rs`); calls
 //! `crewcraft_sframe::seal`.
+
+mod pictures;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crewcraft_proto::guest::{is_guest, key_name};
 use crewcraft_sframe::Error;
 use crewcraft_sframe::seal::{CallKeyPair, open, seal};
 use rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
+
+pub use pictures::{Picture, PictureKeys, PictureSender, SUITE, Sealed, Shown, is_keyframe};
 
 /// What a step asks the worker to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +92,15 @@ impl CallCrypto {
         self.call
     }
 
+    /// What a key from `from`, whose call key is `key`, is sealed to `to` under. A guest is told no address of anybody in
+    /// the organization, so what is sealed to one names its sender by the call key (task T370k).
+    fn context_for(&self, to: &str, from: &str, key: Option<&[u8; 32]>, kid: u64) -> String {
+        match key.filter(|_| is_guest(to)) {
+            Some(key) => context(self.call, &key_name(key), kid),
+            None => context(self.call, from, kid),
+        }
+    }
+
     /// One step from the server's view of the call: `keys`, every participant's call key; `boxes`, the sender keys
     /// sealed to me by (sender, kid). Returns what to send, in order.
     pub fn step(&mut self, keys: &BTreeMap<String, [u8; 32]>, boxes: &BTreeMap<(String, u64), Vec<u8>>) -> Result<Vec<Send>, Error> {
@@ -122,7 +136,8 @@ impl CallCrypto {
             }
             let Some(public) = keys.get(person) else { continue };
             // A participant's key that cannot be sealed to (a low-order point) is skipped, not fatal.
-            if let Ok(sealed) = seal(public, context(self.call, &self.me, self.kid).as_bytes(), &self.sender_key[..]) {
+            let under = self.context_for(person, &self.me, Some(&self.pair.public_key()), self.kid);
+            if let Ok(sealed) = seal(public, under.as_bytes(), &self.sender_key[..]) {
                 out.push(Send::Seal { to: person.clone(), kid: self.kid, sealed });
                 self.sealed_to.insert(person.clone());
             }
@@ -133,7 +148,7 @@ impl CallCrypto {
                 continue;
             }
             // One that does not open was sealed to an old key, or changed on its way.
-            if let Ok(key) = open(&self.pair, context(self.call, from, *kid).as_bytes(), sealed) {
+            if let Ok(key) = open(&self.pair, self.context_for(&self.me, from, keys.get(from), *kid).as_bytes(), sealed) {
                 self.received.insert(id, key);
             }
         }

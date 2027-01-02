@@ -1,0 +1,23 @@
+{
+  "id": "T582-iphone-screen-reader",
+  "title": "VoiceOver gets the iPhone app's controls",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/ios.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t582_phone_screen_reader.rs",
+  "test_cmd": "cargo test -p crewcraft --test t582_phone_screen_reader",
+  "depends_on": [
+    "T575-text-size"
+  ],
+  "spec": "A person who uses VoiceOver can use the iPhone app. eframe is built for iOS with its `accesskit` feature, so UIKit gets every control's name, kind, state, value and place, once the system asks for them. VoiceOver's double tap arrives as a click request; for a phone the app also asks egui for the focus of the same control, because a click alone gives a text field neither the focus nor the keyboard. A button is still pressed once. docs/MOBILE.md and docs/ACCESSIBILITY.md say what was tried and what was not: VoiceOver itself does not run on a simulator, and TalkBack still gets nothing.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/ios.rs",
+    "docs/MOBILE.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

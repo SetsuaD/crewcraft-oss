@@ -14,11 +14,14 @@ use crewcraft_proto::request::{Response, encode_answer, encode_response};
 use crewcraft_proto::signin::{
     self, CODE_LEN, MAX_AUTH_CODE_BYTES, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, MAX_REDIRECT_BYTES, MAX_VERIFIER_LEN, Opening, SignIn,
 };
-use crewcraft_server_core::connection::{DevicesAsk, PendingApp, PendingDevices, PendingOffer, PendingRenewal};
+use crewcraft_server_core::connection::{AppAsk, DevicesAsk, PendingApp, PendingDevices, PendingOffer, PendingRenewal};
 use crewcraft_server_core::durable::{DurableServer, Moderated};
 use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
+use sha2::{Digest, Sha256};
+
+use crate::administration::{self, Administered};
 
 const PASSWORD_SIGN_IN_FRAME: usize = 1 + 2 + MAX_EMAIL_BYTES + 2 + MAX_PASSWORD_BYTES + CODE_LEN;
 /// The largest `FinishExternal` opening (task T611a): code, verifier and redirect URI, each with a `u16` length.
@@ -104,6 +107,29 @@ pub trait DeviceAuth {
         None
     }
 
+    /// Some bytes of a newer version of the app (task T598). The default has none.
+    fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
+        let _ = part;
+        None
+    }
+
+    /// How the app of somebody in `groups` is to look (task T653). The default says nothing of it.
+    fn server_look(&self, groups: &[String]) -> crewcraft_proto::server_look::ServerLook {
+        let _ = groups;
+        crewcraft_proto::server_look::ServerLook::default()
+    }
+
+    /// Whether the server looks behind links (task T579). The default does not.
+    fn looks_at_links(&self) -> bool {
+        false
+    }
+
+    /// What is behind `addresses`, as far as it is known now, for `user` (task T579), with no lock held.
+    fn behind_links(&self, user: &str, addresses: &[String], now_ms: u64) -> Vec<crewcraft_proto::link_previews::Looked> {
+        let _ = (user, now_ms);
+        vec![crewcraft_proto::link_previews::Looked::Nothing; addresses.len()]
+    }
+
     /// Whether there is somewhere to send what people say about the app (task T506). The default has nowhere.
     fn takes_feedback(&self) -> bool {
         false
@@ -120,6 +146,24 @@ pub trait DeviceAuth {
     fn own_devices(&self, session: &Self::Session, ask: DevicesAsk, now_ms: u64) -> Result<Option<DevicesAnswer>, AuthError> {
         let _ = (session, ask, now_ms);
         Ok(Some(DevicesAnswer::NoSuchDevice))
+    }
+
+    /// Whether this person is an administrator of the server (task T572). The default knows of none.
+    fn administers(&self) -> bool {
+        false
+    }
+
+    /// Do what an administrator asks about the server's people (task T572). `Ok(None)` when the session is no longer live, as
+    /// `with_live_session`. The default refuses.
+    fn administer(
+        &self,
+        session: &Self::Session,
+        act: &crewcraft_proto::administration::AdminAct,
+        rooms: &Mutex<DurableServer>,
+        now_ms: u64,
+    ) -> Result<Option<Administered>, AuthError> {
+        let _ = (session, act, rooms, now_ms);
+        Ok(Some(Administered::Refused(crewcraft_server_core::dispatch::E_NOT_ALLOWED)))
     }
 
     /// The enrolled device the transport verified, when known: media credentials name it (task T360b2).
@@ -197,6 +241,10 @@ pub enum DevicesAnswer {
     NoSuchDevice,
     /// The device that asks does not end itself this way.
     ThisDevice,
+    /// An invitation for another device (task T630).
+    Invited(crewcraft_proto::administration::Invitation),
+    /// Nothing was done, for the reason of this code.
+    Refused(u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,8 +264,12 @@ pub enum DeviceSessionError {
     InvalidAppReply,
     /// The answer about the person's devices could not be encoded (task T469).
     InvalidDevicesReply,
+    /// The answer to an administrator could not be encoded (task T572).
+    InvalidAdministrationReply,
     /// The answer to feedback could not be encoded (task T506).
     InvalidFeedbackReply,
+    /// The answer about links could not be encoded (task T579).
+    InvalidLinkPreviews,
     /// What a moderator read cannot be written to the audit log, so they get nothing (task T495).
     AuditUnavailable,
 }
@@ -292,16 +344,47 @@ fn answer_renewal(renewal: &PendingRenewal, outcome: Renewal) -> Result<Vec<u8>,
     }
 }
 
-/// The frames answering `app`: `Ok`, and the offer frame when there is a newer version (task T413a).
-fn answer_app(app: &PendingApp, offer: Option<&crewcraft_proto::app_update::Offer>) -> Result<Vec<u8>, DeviceSessionError> {
+/// The frames answering `app`: `Ok`, and the offer frame when there is a newer version (task T413a); or the bytes asked for,
+/// as for a file (task T598).
+fn answer_app<A: DeviceAuth>(app: &PendingApp, auth: &A, user: &str, rooms: &Mutex<DurableServer>) -> Result<Vec<u8>, DeviceSessionError> {
     let frame = |payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>| -> Result<Vec<u8>, DeviceSessionError> {
         frame::encode(&payload.map_err(|_| DeviceSessionError::InvalidAppReply)?).map_err(|_| DeviceSessionError::InvalidAppReply)
     };
-    let mut out = frame(encode_response(app.id, &Response::Ok { cursor: u64::from(offer.is_some()) }))?;
-    if let Some(offer) = offer {
-        out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
+    match &app.ask {
+        AppAsk::Newer { platform, version } => {
+            let offer = auth.app_offer(platform, version);
+            let mut out = frame(encode_response(app.id, &Response::Ok { cursor: u64::from(offer.is_some()) }))?;
+            if let Some(offer) = &offer {
+                out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
+            }
+            Ok(out)
+        }
+        AppAsk::Part(part) => {
+            let Some(bytes) = auth.app_part(part) else {
+                let detail = "the server does not have this version of the app".to_owned();
+                return frame(encode_response(app.id, &Response::Error { code: crewcraft_server_core::dispatch::E_NO_SUCH_FILE, detail }));
+            };
+            let mut out = frame(encode_response(app.id, &Response::Ok { cursor: bytes.len() as u64 }))?;
+            out.extend(frame(crewcraft_proto::request::encode_bytes(app.id, &bytes))?);
+            Ok(out)
+        }
+        AppAsk::Look { have } => {
+            let groups = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?.groups_of(user);
+            let look = auth.server_look(&groups).encode().map_err(|_| DeviceSessionError::InvalidAppReply)?;
+            let hash = Sha256::digest(&look).into();
+            let news = (hash != *have).then_some((&hash, look.as_slice()));
+            let mut out = frame(encode_response(app.id, &Response::Ok { cursor: 0 }))?;
+            out.extend(frame(Ok(crewcraft_proto::server_look::encode_answer(app.id, news)))?);
+            Ok(out)
+        }
     }
-    Ok(out)
+}
+
+/// The frames answering request `id`: that it was done, and then `payload`.
+fn answer_with(id: u32, payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>) -> Option<Vec<u8>> {
+    let mut out = frame::encode(&encode_response(id, &Response::Ok { cursor: 0 }).ok()?).ok()?;
+    out.extend(frame::encode(&payload.ok()?).ok()?);
+    Some(out)
 }
 
 /// The frames answering `Feedback` request `id` (task T506).
@@ -326,10 +409,17 @@ fn answer_devices(devices: PendingDevices, answer: &DevicesAnswer) -> Result<Vec
         DevicesAnswer::Ended(count) => Response::Ok { cursor: *count },
         DevicesAnswer::NoSuchDevice => refusal(E_NO_SUCH_DEVICE, "you have no such device"),
         DevicesAnswer::ThisDevice => refusal(E_NOT_ALLOWED, "this is the device you are using: sign out on it instead"),
+        DevicesAnswer::Invited(_) => Response::Ok { cursor: 0 },
+        DevicesAnswer::Refused(code) => refusal(*code, "that was not done"),
     };
     let mut out = frame(encode_response(devices.id, &response))?;
-    if let DevicesAnswer::Listed(listed) = answer {
-        out.extend(frame(encode_devices(devices.id, listed))?);
+    match answer {
+        DevicesAnswer::Listed(listed) => out.extend(frame(encode_devices(devices.id, listed))?),
+        DevicesAnswer::Invited(invitation) => {
+            let invited = crewcraft_proto::administration::AdminAnswer::Invitation(invitation.clone());
+            out.extend(frame(crewcraft_proto::administration::encode_administration(devices.id, &invited))?);
+        }
+        _ => {}
     }
     Ok(out)
 }
@@ -424,7 +514,11 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         };
         (user, session)
     };
-    let mut session = Session::new(&user, server_side).with_device(auth.device()).with_feedback(auth.takes_feedback());
+    let mut session = Session::new(&user, server_side)
+        .with_device(auth.device())
+        .with_feedback(auth.takes_feedback())
+        .with_link_previews(auth.looks_at_links())
+        .with_administrator(auth.administers());
     loop {
         reset_deadline(stream)?;
         let Some(request) = frame::read_frame(stream, MAX_FRAME)? else {
@@ -481,9 +575,9 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
             stream.write_all(&answer)?;
             stream.flush()?;
         }
-        // So is the question for a newer app (task T413a): its answer is read from a file.
+        // So are the questions for a newer app (tasks T413a, T598): their answers are read from files.
         if let Some(app) = session.take_app() {
-            let answer = answer_app(&app, auth.app_offer(&app.platform, &app.version).as_ref())?;
+            let answer = answer_app(&app, auth, &user, rooms)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;
@@ -494,6 +588,25 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
                 return Err(DeviceSessionError::SessionEnded);
             };
             let answer = answer_devices(devices, &answer)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // And what an administrator asks (task T572), which is in the accounts too.
+        if let Some(asked) = session.take_administer() {
+            let Some(done) = auth.administer(&handle, &asked.act, rooms, now_ms()).map_err(DeviceSessionError::Auth)? else {
+                return Err(DeviceSessionError::SessionEnded);
+            };
+            let answer = administration::frames(asked.id, &done).map_err(|_| DeviceSessionError::InvalidAdministrationReply)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // And what is behind links (task T579), as far as it is known: nothing is waited for here.
+        if let Some(asked) = session.take_links() {
+            let rows = auth.behind_links(&user, &asked.addresses, now_ms());
+            let answer = answer_with(asked.id, crewcraft_proto::link_previews::encode_looked(asked.id, &rows))
+                .ok_or(DeviceSessionError::InvalidLinkPreviews)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;
@@ -529,13 +642,20 @@ fn serve_service<S: Read + Write, A: DeviceAuth>(
             return Ok(());
         };
         let received_at = now_ms();
+        let mut looked = Vec::new();
         let live = auth
             .with_live_service(received_at, |people| {
                 let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
-                session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
+                let output = session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat);
+                looked = rooms.take_looked();
+                output
             })
-            .map_err(DeviceSessionError::Auth)?;
-        let Some(output) = live else {
+            .map_err(DeviceSessionError::Auth);
+        // It is sent nothing of a room it is not in that the log does not say it read (task T554).
+        if !looked.iter().all(|looked| auth.looked(looked, received_at)) {
+            return Err(DeviceSessionError::AuditUnavailable);
+        }
+        let Some(output) = live? else {
             return Err(DeviceSessionError::SessionEnded);
         };
         let output = output?;

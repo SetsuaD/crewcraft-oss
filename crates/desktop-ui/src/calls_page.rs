@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_client_core::call_history::PastCall;
+use crewcraft_client_core::rules::Doing;
 use crewcraft_ui_model::Command;
 use egui::{Button, Frame, RichText, Role, ScrollArea, Ui, WidgetInfo, vec2};
 
@@ -118,7 +119,9 @@ impl Window {
             ui.horizontal_wrapped(|ui| {
                 for (choice, label) in [(Show::All, "All calls"), (Show::Missed, "Missed"), (Show::People, "People")] {
                     let chosen = self.calls_page.show == choice;
-                    if ui.add(Button::selectable(chosen, label).min_size(vec2(0.0, TOUCH_TARGET))).clicked() && !chosen {
+                    let button = ui.add(Button::selectable(chosen, label).min_size(vec2(0.0, TOUCH_TARGET)));
+                    crate::focus_if(&mut self.focus_to, Return::Area, &button);
+                    if button.clicked() && !chosen {
                         show = Some(choice);
                     }
                 }
@@ -139,6 +142,7 @@ impl Window {
             .show(ui, |ui| if self.calls_page.show == Show::People { self.people_ui(ui, &mut picked) } else { self.past_calls_ui(ui, &mut picked) });
         let Some((room, pick)) = picked else { return };
         self.go_to_room(&room);
+        self.back_to_box();
         match pick {
             Pick::Open => {}
             Pick::Join(call) => self.actions.push(Action::Room(Command::CallJoin { room, call })),
@@ -168,6 +172,7 @@ impl Window {
         }
         if page.failed.is_some() && ui.add(Button::new("Try again").min_size(vec2(0.0, TOUCH_TARGET))).clicked() {
             self.calls_page.failed = None;
+            self.focus_to = Some(Return::Area);
             self.read_calls(0);
         }
         let oldest = self.calls_page.calls.first_key_value().map(|(call, _)| *call);
@@ -241,8 +246,8 @@ impl Window {
         let mut picks = Vec::new();
         match self.open_calls.get(room) {
             Some(open) if self.in_call.as_ref().is_some_and(|(_, call)| *call == open.call) => {}
-            Some(open) => picks.push(("Join call", Pick::Join(open.call))),
-            None if self.archived.contains(room) => {}
+            Some(open) => picks.push((self.way_into(open).0, Pick::Join(open.call))),
+            None if self.archived.contains(room) || !self.may(Doing::StartCalls) => {}
             None => picks.extend([("Call", Pick::Call { video: false }), ("Video call", Pick::Call { video: true })]),
         }
         picks.push(("Open room", Pick::Open));

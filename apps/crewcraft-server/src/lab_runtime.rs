@@ -32,7 +32,9 @@ use crate::lab_bootstrap::bootstrap_handler_audited;
 use crate::lab_installation::LabInstallation;
 use crate::lab_server::{BootstrapStream, LabOptions, LabServer};
 use crate::lab_state::LabState;
+use crate::link_previews::LinkPreviews;
 use crate::media_link::MediaLink;
+use crate::server_look::LookFiles;
 use crate::server_name::ServerName;
 use crate::service_refusals::ServiceRefusals;
 use crate::stored_device_auth::StoredDeviceAuth;
@@ -57,6 +59,10 @@ pub struct LabRuntime {
     apps: Option<Arc<AppReleases>>,
     /// Where what people say about the app goes, from `feedback.toml` (task T506).
     feedback: Option<Arc<FeedbackDesk>>,
+    /// Looks behind links, as `previews.toml` says (task T579).
+    links: Option<Arc<LinkPreviews>>,
+    /// How the organization wants the app to look (task T653).
+    look: Option<Arc<LookFiles>>,
     /// The audit log, written by the control socket's commands and by enrollment, and checked by `health` (task T620k).
     audit: Arc<Audit>,
     /// Wrong passwords and codes per person, at sign-in and when an existing person enrolls another device.
@@ -80,6 +86,18 @@ impl LabRuntime {
     /// Tell the apps that sign in about a newer version in `apps` (task T413a).
     pub fn with_apps(mut self, apps: AppReleases) -> Self {
         self.apps = Some(Arc::new(apps));
+        self
+    }
+
+    /// Tell the apps that sign in how the organization wants them to look (task T653).
+    pub fn with_look(mut self, look: LookFiles) -> Self {
+        self.look = Some(Arc::new(look));
+        self
+    }
+
+    /// Look behind the links in messages with `links` (task T579).
+    pub fn with_link_previews(mut self, links: LinkPreviews) -> Self {
+        self.links = Some(Arc::new(links));
         self
     }
 
@@ -150,6 +168,8 @@ impl LabRuntime {
             refusals: Arc::default(),
             apps: None,
             feedback: None,
+            links: None,
+            look: None,
             audit,
             throttle: Arc::default(),
         })
@@ -179,6 +199,7 @@ impl LabRuntime {
             .with_media(self.media.as_ref().and_then(MediaLink::check))
             .with_service_refusals(self.refusals.clone())
             .with_feedback(self.feedback.clone())
+            .with_guests(self.guest_lab.as_ref().and_then(GuestLab::entrance).map(|entrance| entrance.certificate()))
             .with_audit(self.audit.clone());
         let audit = self.audit.clone();
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
@@ -210,7 +231,8 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, feedback, audit, throttle } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, feedback, links, look, audit, throttle } =
+            self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
@@ -236,11 +258,18 @@ impl LabRuntime {
             };
             let guest_side = match guest_lab {
                 Some(guest) => {
+                    if let Some(entrance) = guest.entrance() {
+                        entrance.tell(&mut *rooms.lock().map_err(|_| io::Error::other("the room store is unavailable"))?);
+                    }
+                    let guest = match &media {
+                        Some(link) => guest.with_media(Arc::new(link.relay())),
+                        None => guest,
+                    };
                     let (rooms, clock, finished) = (rooms.clone(), now_ms.clone(), &finished);
                     let launched = thread::Builder::new().name("guest-lab".into()).spawn_scoped(scope, move || {
                         let result = guest.serve(finished, rooms, move || clock());
                         if result.is_err() {
-                            eprintln!("crewcraft-server: guest lab listener stopped");
+                            eprintln!("crewcraft-server: guests' listener stopped");
                         }
                         result
                     });
@@ -259,7 +288,8 @@ impl LabRuntime {
                 let authorizer = external.as_ref().is_some_and(|external| external.authorizer().is_some());
                 let (accounts, rooms, now_ms, finished) = (&accounts, &rooms, &now_ms, &finished);
                 let stopped = move || shutdown.load(Ordering::Acquire) || finished.load(Ordering::Acquire);
-                let run = move || crate::later::run(&stopped, accounts, rooms, authorizer, &**now_ms);
+                let audit = audit.clone();
+                let run = move || crate::later::run(&stopped, accounts, rooms, authorizer, &audit, &**now_ms);
                 match thread::Builder::new().name("later".into()).spawn_scoped(scope, run) {
                     Ok(thread) => thread,
                     Err(error) => {
@@ -278,6 +308,8 @@ impl LabRuntime {
                         .with_service_refusals(refusals.clone())
                         .with_apps(apps.clone())
                         .with_feedback(feedback.clone())
+                        .with_look(look.clone())
+                        .with_link_previews(links.clone())
                         .with_audit(audit.clone());
                     Ok(match &external {
                         Some(external) => auth.with_external(external.clone()),
@@ -323,6 +355,6 @@ impl Admission for InstalledAdmission {
 
     fn bootstrap_key_live(&self, public_key: &[u8; 32]) -> bool {
         let now_ms = (self.now_ms)();
-        self.accounts.lock().is_ok_and(|accounts| accounts.is_invite_pending(public_key, now_ms))
+        self.accounts.lock().is_ok_and(|accounts| accounts.bootstrap_key_live(public_key, now_ms))
     }
 }

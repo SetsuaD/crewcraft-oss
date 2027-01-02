@@ -130,6 +130,23 @@ fn a_direct_message_is_opened_from_the_keyboard_and_named_by_the_other_person() 
     }
 }
 
+/// T552: a service people may write to is found with them, and says what it is; it is not one of those to put in a room.
+#[test]
+fn a_service_is_written_to_like_a_person_and_offered_for_no_room() {
+    const HELPER: &str = "service:helper";
+    let mut h = chat(DESKTOP, &["general"], &[]);
+    activate(&mut h, "Direct message");
+    apply(&mut h, people("", &[BO, HELPER]));
+    activate(&mut h, "helper (service)");
+    assert_eq!(asked(&mut h), [open(HELPER)]);
+    activate(&mut h, "Cancel");
+    activate(&mut h, "New room");
+    apply(&mut h, people("", &[BO, HELPER]));
+    assert!(h.query_by_label("1 person found.").is_some());
+    assert!(h.query_by_role_and_label(Role::CheckBox, BO).is_some());
+    assert!(h.query_all_by_label_contains("helper").next().is_none());
+}
+
 #[test]
 fn notes_are_opened_without_looking_for_anyone() {
     let mut h = chat(DESKTOP, &["general"], &[]);
@@ -335,4 +352,17 @@ fn a_server_without_direct_messages_shows_no_button() {
     activate(&mut h, "Direct message");
     apply(&mut h, Update::Directs { offered: false, labels: BTreeMap::new() });
     assert!(h.query_by_label("Direct message").is_none() && h.query_by_label(FIND).is_none());
+}
+
+/// Nobody could answer a call in one's own notes, or in a direct message with a service.
+#[test]
+fn a_call_is_offered_only_where_somebody_could_answer() {
+    for (label, offered) in [(BO, true), (NOTES, false), ("service:helper", false)] {
+        let mut h = chat(DESKTOP, &["one"], &[("one", label)]);
+        assert_eq!(h.query_by_role_and_label(Role::Button, "Call").is_some(), offered, "{label}");
+        h.key_press_modifiers(egui::Modifiers::CTRL | egui::Modifiers::COMMAND, Key::K);
+        settle(&mut h);
+        type_text(&mut h, "video call");
+        assert_eq!(h.query_all_by_label_contains("Start a video call").next().is_some(), offered, "{label}");
+    }
 }

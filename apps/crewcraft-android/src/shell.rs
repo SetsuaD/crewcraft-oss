@@ -91,15 +91,23 @@ fn screen() -> Option<Screen> {
     let covered = crate::jvm::covered(&crate::jvm::java_vm()?, app.activity_as_ptr())?;
     let density = app.config().density();
     let height = app.native_window().map_or(0, |window| window.height());
+    let settings = crate::jvm::settings(app);
     let bottom = KEYBOARD_REACH.lock().unwrap_or_else(PoisonError::into_inner).believable(covered.bottom, height);
     Some(Screen {
         safe_top: crate::points(covered.top, density),
         safe_left: crate::points(covered.left, density),
         safe_right: crate::points(covered.right, density),
         safe_bottom: crate::points(bottom, density),
-        dark: crate::jvm::night(app),
+        dark: settings.map(|settings| settings.night),
+        device: settings.map(|settings| settings.device),
         ..Screen::default()
     })
+}
+
+/// The phone's settings and what it covers of the window. When either changes, the window is drawn again.
+#[cfg(not(feature = "selftest"))]
+fn look_at_phone(app: &AndroidApp) -> (Option<crate::jvm::Settings>, Option<crate::Covered>) {
+    (crate::jvm::settings(app), crate::jvm::java_vm().and_then(|vm| crate::jvm::covered(&vm, app.activity_as_ptr())))
 }
 
 /// Has the icons in Android's bars drawn light over dark colors and dark over light ones.
@@ -158,7 +166,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
                 open_link(&mut inner, &link);
             }
             Ok(Box::new(PhoneApp {
-                inner: ios::PhoneApp::with_reader(inner, false, screen).with_bars(bars),
+                inner: ios::PhoneApp::with_reader(inner, false, screen).with_bars(bars).with_device(DesktopApp::device_is),
                 app,
                 keyboard: crate::Keyboard::default(),
                 recheck: crate::Recheck::default(),
@@ -166,7 +174,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
         }),
         &event_loop,
     );
-    let started = event_loop.run_app(&mut EndsWithActivity { inner, night: crate::jvm::night(&activity), app: activity, hidden: true });
+    let started = event_loop.run_app(&mut EndsWithActivity { inner, phone: look_at_phone(&activity), app: activity, hidden: true });
     match started {
         Ok(()) => log::info!("CrewCraft closed"),
         Err(error) => log::error!("CrewCraft could not open its window: {error}"),
@@ -177,8 +185,8 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
     }
 }
 
-/// The window's event handler, which also has the window drawn again when the phone's light or dark setting changes (winit
-/// keeps that to itself) and when a link is opened while the app runs, and ends the app when Android destroys the activity. Android's main thread waits
+/// The window's event handler, which also has the window drawn again when the phone's light or dark setting, its text size
+/// or what it covers of the window changes (winit keeps that to itself) and when a link is opened while the app runs, and ends the app when Android destroys the activity. Android's main thread waits
 /// in `onDestroy` until `android_main` returns, and winit 0.30 only logs that event: without this the app would hang
 /// there for good, and so would the activity Android starts in its place. The process ends here rather than through
 /// `ActiveEventLoop::exit`, on which eframe 0.37 panics once Android has taken the window. The app opens again when
@@ -190,8 +198,8 @@ struct EndsWithActivity<H> {
     app: AndroidApp,
     /// Whether the activity has no window. Android takes the window away before it destroys the activity.
     hidden: bool,
-    /// The phone's setting at the last look.
-    night: Option<bool>,
+    /// The phone's settings and what it covers of the window, at the last look.
+    phone: (Option<crate::jvm::Settings>, Option<crate::Covered>),
 }
 
 #[cfg(not(feature = "selftest"))]
@@ -220,9 +228,10 @@ impl<H: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEv
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
-        let night = crate::jvm::night(&self.app);
-        if night != self.night {
-            self.night = night;
+        // Android builds its bars anew for another text size, and covers nothing until they are there.
+        let phone = look_at_phone(&self.app);
+        if phone != self.phone {
+            self.phone = phone;
             if let Some(window) = WINDOW.get() {
                 window.request_repaint();
             }
@@ -283,6 +292,10 @@ struct PhoneApp {
 impl eframe::App for PhoneApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.inner.raw_input_hook(ctx, raw_input);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.inner.logic(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

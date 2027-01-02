@@ -5,10 +5,13 @@
 //! `CallNow` updates. There is none from a server that does not know these, and then nothing of it shows.
 
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
+use crewcraft_client_core::call_roles::{SPEAK, in_words};
 use crewcraft_proto::push::{REACTIONS, reaction_name};
 use crewcraft_ui_model::Command;
 use egui::{Button, Label, ScrollArea, Ui, vec2};
 
+use crate::call_groups::groups_changed;
+use crate::call_roles::{changed, roles_text};
 use crate::{Action, Window};
 
 #[derive(Default)]
@@ -16,8 +19,8 @@ pub(crate) struct Acts {
     now: Option<CallNow>,
     /// Whether the reactions show.
     open: bool,
-    /// Who muted everybody, until the microphone is.
-    muted_by: Option<String>,
+    /// Why the microphone is about to be muted, until it is.
+    muted_why: Option<String>,
     /// The button that shows the reactions, in this frame.
     button: Option<egui::Id>,
 }
@@ -32,6 +35,11 @@ impl Window {
     /// Whether the person may mute the others.
     pub(crate) fn leads_call(&self) -> bool {
         self.in_call.is_some() && self.acts.now.as_ref().is_some_and(|now| now.leads)
+    }
+
+    /// How the call is, while the app is in one.
+    pub(crate) fn call_news(&self) -> Option<&CallNow> {
+        self.acts.now.as_ref().filter(|_| self.in_call.is_some())
     }
 
     pub(crate) fn call_act(&mut self, act: CallAct) {
@@ -58,6 +66,9 @@ impl Window {
         if now.hands.contains(person) {
             words.push_str(", hand up");
         }
+        if now.held.contains(person) {
+            words.push_str(", on hold");
+        }
         if let Some(reaction) = now.reactions.iter().find(|reaction| reaction.person == *person) {
             words.push_str(", ");
             words.push_str(reaction_name(reaction.reaction).unwrap_or_default());
@@ -68,6 +79,7 @@ impl Window {
     /// The app is in another call than before, or in none.
     pub(crate) fn call_acts_anew(&mut self) {
         self.acts = Acts::default();
+        self.call_roles = Default::default();
     }
 
     pub(crate) fn call_now(&mut self, now: CallNow) {
@@ -75,14 +87,20 @@ impl Window {
             return;
         }
         let me = self.email.clone();
+        let mut says = Vec::new();
         // What was so when the person came is in the bar; only what changes since is said.
         if let Some(before) = &self.acts.now {
-            let mut says = Vec::new();
             for person in now.hands.iter().filter(|person| !before.hands.contains(person)) {
                 says.push(if *person == me { "Your hand is up.".to_owned() } else { format!("{person} raised a hand.") });
             }
             if before.hands.contains(&me) && !now.hands.contains(&me) {
                 says.push("Your hand is down.".to_owned());
+            }
+            for person in now.held.iter().filter(|person| !before.held.contains(person) && **person != me) {
+                says.push(format!("{person} put the call on hold."));
+            }
+            for person in before.held.iter().filter(|person| !now.held.contains(person) && **person != me) {
+                says.push(format!("{person} is not on hold any more."));
             }
             if now.spotlight != before.spotlight {
                 says.push(match &now.spotlight {
@@ -91,6 +109,7 @@ impl Window {
                     None => "Nobody is in the spotlight any more.".to_owned(),
                 });
             }
+            says.extend(groups_changed(before.groups.as_ref(), now.groups.as_ref(), &me, &|person| self.in_call_as(person).to_owned()));
             let last = before.reactions.iter().map(|reaction| reaction.number).max().unwrap_or(0);
             for reaction in now.reactions.iter().filter(|reaction| reaction.number > last && reaction.person != me) {
                 says.push(format!("{}: {}.", reaction.person, reaction_name(reaction.reaction).unwrap_or_default()));
@@ -99,22 +118,35 @@ impl Window {
             if muted && now.muted_by == me {
                 says.push("You muted everybody else.".to_owned());
             } else if muted && self.call_muted() == Some(false) {
-                self.acts.muted_by = Some(now.muted_by.clone());
+                self.acts.muted_why = Some(format!("{} muted everybody else.", now.muted_by));
             }
-            if !says.is_empty() {
-                self.announce_of_call(says.join(" "));
+        }
+        // What the person may not do is said also when it was so before they came.
+        let (lost, got) = changed(self.acts.now.as_ref(), &now, &me);
+        if got != 0 {
+            says.push(format!("You may {} now.", in_words(got)));
+        }
+        if lost != 0 {
+            let words = format!("Only presenters may {} now.", in_words(lost));
+            if lost & SPEAK != 0 && self.call_muted() == Some(false) {
+                self.acts.muted_why = Some(words);
+            } else {
+                says.push(words);
             }
+        }
+        if !says.is_empty() {
+            self.announce_of_call(says.join(" "));
         }
         self.acts.now = Some(now);
     }
 
     /// What is said once the microphone is muted.
     pub(crate) fn muted_words(&mut self) -> String {
-        let by = self.acts.muted_by.take().map(|person| format!("{person} muted everybody else. ")).unwrap_or_default();
-        by + "Your microphone is muted."
+        let why = self.acts.muted_why.take().map(|why| why + " ").unwrap_or_default();
+        why + "Your microphone is muted."
     }
 
-    /// The two buttons in the call bar.
+    /// The buttons in the call bar.
     pub(crate) fn act_buttons(&mut self, ui: &mut Ui, height: f32) {
         let Some(up) = self.hand_up() else { return };
         if ui.add(Button::new(if up { "Lower hand" } else { "Raise hand" }).min_size(vec2(0.0, height))).clicked() {
@@ -126,6 +158,9 @@ impl Window {
         if react.on_hover_text(if open { "Hide the reactions" } else { "Show the reactions" }).clicked() {
             self.acts.open = !open;
         }
+        self.presenters_button(ui, height);
+        self.ring_in_button(ui, height);
+        self.groups_button(ui, height);
     }
 
     /// Below them: the reactions while they show, and whose hand is up and who reacts.
@@ -143,10 +178,26 @@ impl Window {
                 }
             });
         }
+        if let Some(roles) = &now.roles {
+            self.presenters_rows(ui, roles, height);
+        }
+        self.groups_row(ui, &now, height, self.acts.button);
         let called = |person: &String| if *person == self.email { "you".to_owned() } else { person.clone() };
+        if let Some(text) = roles_text(&now, &self.email) {
+            ui.add(Label::new(text).wrap());
+        }
+        // Whoever leads the call goes there when a group asks for them.
+        let in_group =
+            |person: &String| Some(now.group(person)).filter(|group| *group != 0).map(|group| format!(" (group {group})")).unwrap_or_default();
         let mut says = Vec::new();
         if !now.hands.is_empty() {
-            says.push(format!("Hands up: {}.", now.hands.iter().map(called).collect::<Vec<_>>().join(", ")));
+            says.push(format!("Hands up: {}.", now.hands.iter().map(|person| called(person) + &in_group(person)).collect::<Vec<_>>().join(", ")));
+        }
+        if !now.held.is_empty() {
+            says.push(format!("On hold: {}.", now.held.iter().map(called).collect::<Vec<_>>().join(", ")));
+        }
+        if !now.rung.is_empty() {
+            says.push(format!("Being rung: {}.", now.rung.join(", ")));
         }
         if let Some(person) = &now.spotlight {
             says.push(format!("In the spotlight: {}.", called(person)));
@@ -172,7 +223,9 @@ impl Window {
             if now.spotlight.is_some() {
                 acts.push(("End the spotlight".to_owned(), CallAct::EndSpotlight));
             }
-            let shown = self.people_shown().into_iter().filter(|person| now.spotlight.as_ref() != Some(person));
+            // The server knows no guest in what people do in a call.
+            let staff = |person: &String| !crewcraft_proto::guest::is_guest(person);
+            let shown = self.people_shown().into_iter().filter(|person| now.spotlight.as_ref() != Some(person) && staff(person));
             let named = |who: &String| if *who == self.email { "yourself".to_owned() } else { who.clone() };
             acts.extend(shown.map(|who| (format!("Spotlight {}", named(&who)), CallAct::Spotlight(who))));
         }

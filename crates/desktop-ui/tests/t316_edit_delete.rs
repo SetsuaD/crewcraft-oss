@@ -8,7 +8,7 @@ use crewcraft_client_core::timeline::Line;
 use crewcraft_desktop_ui::{Action, Update, Window, fonts};
 use crewcraft_ui_model::Command;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 const ME: &str = "ana@example.org";
 const ROOM: &str = "general";
@@ -78,6 +78,27 @@ fn edit_puts_the_text_in_the_composer_and_saves() {
     h.run();
     assert_eq!(h.state().editing(), None);
     assert!(h.state_mut().take_actions().is_empty());
+
+    // Esc in the box does the same, also beside the members, and stays there.
+    for beside in [false, true] {
+        if beside {
+            h.state_mut().apply(Update::MembersOffered(true));
+            h.run();
+            h.get_by_label("Members").click();
+            h.run();
+        }
+        h.get_by_label("my first try").click();
+        h.run();
+        h.get_by_label("Edit").click();
+        h.run();
+        h.get_by_label("Message").focus();
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().editing(), None);
+        assert!(h.get_by_label("Message").is_focused() && h.get_by_label("Message").accesskit_node().value().unwrap_or_default().is_empty());
+        assert_eq!(h.query_by_label("Close members").is_some(), beside);
+    }
 }
 
 #[test]

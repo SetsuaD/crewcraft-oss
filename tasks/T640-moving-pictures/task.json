@@ -1,0 +1,26 @@
+{
+  "id": "T640-moving-pictures",
+  "title": "Moving pictures play in the conversation",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/colors.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/moving.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t640_moving_pictures.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t640_moving_pictures",
+  "depends_on": [
+    "T333-image-previews",
+    "T584-device-contrast-motion"
+  ],
+  "spec": "A GIF, an animated WebP or an animated PNG under a message plays where its preview is, each frame for as long as the file says (a tenth of a second when it says nothing, or less than can be seen), and begins again after the last one. Pause and Play stand beside Save, named with the file, and keep the keyboard. It plays for 30 seconds and then waits for Play, so that a chat left open does not keep the computer busy; it moves only while it is on the screen, and goes on where it was. On a device set to less motion it waits for Play from the start. One frame is decoded at a time. A picture of more than a million pixels a frame, and what goes beyond 64 MB of such files, shows its first frame as before, without a button. A file that is cut off or damaged shows what can be read of it.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/FILES.md",
+    "crates/desktop-ui/src/lib.rs"
+  ]
+}

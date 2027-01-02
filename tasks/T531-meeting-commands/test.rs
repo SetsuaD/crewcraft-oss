@@ -1,45 +1,55 @@
 //! T531 end to end: meetings from the command line: schedule, change, cancel and join one, and decide who enters from the lobby.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use crewcraft::call_command;
 use crewcraft::enroll_client::{EnrollmentRequest, FirstTotpCode};
 use crewcraft::local_clock::clock;
 use crewcraft::meeting_commands::{run, run_file};
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::{Credentials, SignedInSession};
-use crewcraft::worker::{Installed, Worker, WorkerConfig};
+use crewcraft::worker::{Event, Installed, Worker, WorkerConfig};
 use crewcraft_bootstrap::Environment;
 use crewcraft_client_core::calendar::week_here;
+use crewcraft_client_core::invitation::link::JoinLink;
 use crewcraft_desktop_ui::dated_time;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
+use crewcraft_pki::Authority;
 use crewcraft_proto::handshake::ServerSide;
 use crewcraft_proto::request::{
     FEATURE_CALLS, FEATURE_CREATE_ROOMS, FEATURE_GUEST_MEETINGS, FEATURE_LIST_ROOMS, FEATURE_MEETINGS, FEATURE_MORE, FEATURE_READ_STATE,
 };
+use crewcraft_server::guest_lab::{self, GuestLab};
 use crewcraft_server::lab_bootstrap::bootstrap_handler;
 use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server_core::guests::GuestEntrance;
 use crewcraft_server_core::invites::Invite;
-use crewcraft_tls::client_config;
+use crewcraft_tls::{DeadlineSocket, client_config, connect};
 use crewcraft_totp::Totp;
+use crewcraft_ui_model::Command;
+use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingDraft, GuestUpdate, Person as Invited};
 use rcgen::{CertificateParams, KeyPair, PublicKeyData};
-use rustls::RootCertStore;
 use rustls::client::ResolvesClientCert;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::{ClientConfig, RootCertStore, StreamOwned};
 
 const WAIT: Duration = Duration::from_secs(10);
 const STEP_MS: u64 = 30_000;
@@ -123,6 +133,11 @@ fn start(state: LabInstallation, now_ms: u64, features: u32, secrets: Vec<[u8; 2
 
 /// As `start`, listening where a server that stopped was listening.
 fn start_at(address: &str, state: LabInstallation, now_ms: u64, features: u32, secrets: Vec<[u8; 20]>) -> Running {
+    start_with(address, state, now_ms, features, secrets, None)
+}
+
+/// As `start_at`, with an entrance for guests.
+fn start_with(address: &str, state: LabInstallation, now_ms: u64, features: u32, secrets: Vec<[u8; 20]>, guests: Option<GuestLab>) -> Running {
     let options = LabOptions {
         address: address.parse().unwrap(),
         capacity: NonZeroUsize::new(8).unwrap(),
@@ -131,7 +146,10 @@ fn start_at(address: &str, state: LabInstallation, now_ms: u64, features: u32, s
     };
     let clock = Arc::new(AtomicU64::new(wall_ms()));
     let server_clock = clock.clone();
-    let server = LabRuntime::bind(state, options, move || clock_now(&server_clock)).unwrap();
+    let mut server = LabRuntime::bind(state, options, move || clock_now(&server_clock)).unwrap();
+    if let Some(guests) = guests {
+        server = server.with_guest_lab(guests);
+    }
     let address = server.local_addr().unwrap();
     clock.store(now_ms, Ordering::SeqCst);
     let environment = TestEnvironment { clock: clock.clone(), secrets: VecDeque::from(secrets) };
@@ -256,7 +274,9 @@ fn a_meeting_is_scheduled_changed_joined_and_cancelled() {
 
     let made = done(&mut alice, &room, &format!("meeting new {start} 45 Budget 2027 | north gate"));
     assert_eq!(made, format!("1.1 {start}, 45 min, {room}: Budget 2027 ({ALICE})\n  north gate"));
-    assert_eq!(done(&mut bob, &room, "meetings 1"), made);
+    // The week says too whether people come (T570).
+    let asked = "\n  You have not answered. 1 yes.";
+    assert_eq!(done(&mut bob, &room, "meetings 1"), format!("{made}{asked}"));
     assert_eq!(done(&mut bob, &room, "meetings"), "No meetings that week.");
     assert_eq!(done(&mut cy, &room, "meetings 1"), "No meetings that week.", "Cy is not in the room");
 
@@ -276,7 +296,7 @@ fn a_meeting_is_scheduled_changed_joined_and_cancelled() {
         let said = refused(&mut alice, &room, &command);
         assert!(said.starts_with(why), "{command}: {said}");
     }
-    assert_eq!(done(&mut bob, &room, "meetings 1"), changed);
+    assert_eq!(done(&mut bob, &room, "meetings 1"), format!("{changed}{asked}"));
 
     // Bob joins it, as `crewcraft lab call` with the meeting's number does.
     done(&mut alice, &room, &format!("meeting new {start} 15 Other"));
@@ -312,6 +332,8 @@ fn the_lobby_is_run_from_the_command_line() {
     let mut alice = fixture.sign_in(&running, 0);
     let room = alice.create_room("Plans", &[BOB.to_owned()]).unwrap();
     let start = next_wednesday();
+    let short = refused(&mut alice, &room, &format!("meeting guests {start} 30 1 Alice A. | Visit"));
+    assert!(short.contains("before the meeting does"), "{short}");
     let made = done(&mut alice, &room, &format!("meeting guests {start} 30 9 Alice A. | Visit | bring the plan"));
     let code = made.split_once("shown again: ").unwrap().1.lines().next().unwrap().to_owned();
     assert!(made.ends_with("No guests have asked to join."), "{made}");
@@ -319,12 +341,13 @@ fn the_lobby_is_run_from_the_command_line() {
     assert!(!done(&mut alice, &room, "lobby 1").contains(&code), "the code is said once");
     drop(alice);
 
-    // Two guests ask at the entrance, which has no way in from outside yet.
+    // Two guests ask at the entrance when the meeting starts.
     let now = clock_now(&running.clock) + STEP_MS;
     running.stop();
     let mut state = fixture.reopen();
     for name in ["Vera", "Walt"] {
-        state.rooms.guest_entrance(|| now).knock([198, 51, 100, 1].into(), &code, name).unwrap();
+        let start = state.rooms.meeting(1).unwrap().start_ms;
+        state.rooms.guest_entrance(|| start).knock([198, 51, 100, 1].into(), &code, name).unwrap();
     }
     let running = start_at("127.0.0.1:0", state, now, OFFERED, Vec::new());
     let mut alice = fixture.sign_in(&running, 0);
@@ -353,6 +376,73 @@ fn the_lobby_is_run_from_the_command_line() {
         assert!(said.starts_with(why), "{command}: {said}");
     }
     drop(alice);
+    running.stop();
+}
+
+/// T370k2: whoever is in the call from the command line reads the names of the guests in it.
+#[test]
+fn a_guest_in_the_call_goes_by_their_name() {
+    let (fixture, running) = Fixture::new(OFFERED);
+    let mut alice = fixture.sign_in(&running, 0);
+    let room = alice.create_room("Plans", &[BOB.to_owned()]).unwrap();
+    let start = dated_time(Some(clock()), wall_ms());
+    let made = done(&mut alice, &room, &format!("meeting guests {start} 30 9 Alice A. | Visit"));
+    let code = made.split_once("shown again: ").unwrap().1.lines().next().unwrap().to_owned();
+    drop(alice);
+    let now = clock_now(&running.clock) + STEP_MS;
+    running.stop();
+    let mut state = fixture.reopen();
+    let proof = state.rooms.guest_entrance(|| now).knock([198, 51, 100, 1].into(), &code, "Vera").unwrap().proof;
+    let proof = [proof.meeting.to_be_bytes().as_slice(), &proof.guest.to_be_bytes(), &proof.bearer.0].concat();
+    let ca = Authority::create_root("Entrance CA", wall_ms()).unwrap();
+    let certificate = ca.server_certificate("localhost", wall_ms()).unwrap();
+    let identity = (certificate.chain.into_iter().map(CertificateDer::from).collect(), PrivatePkcs8KeyDer::from(certificate.key_pkcs8).into());
+    let entrance = GuestLab::bind("127.0.0.1:0".parse().unwrap(), "localhost", identity).unwrap();
+    let door = entrance.local_addr().unwrap();
+    let running = start_with("127.0.0.1:0", state, now, OFFERED, Vec::new(), Some(entrance));
+    let mut alice = fixture.sign_in(&running, 0);
+    done(&mut alice, &room, "lobby 1 admit 1");
+    drop(alice);
+
+    let installed = Installed::kept_nowhere();
+    let worker = Worker::start_installed(fixture.endpoint(&running), fixture.devices[0].clone(), WorkerConfig::default(), installed, || {}).unwrap();
+    let credentials = fixture.credentials(&running, 0);
+    let (lines, typed) = mpsc::channel();
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (log, at) = (said.clone(), room.clone());
+    let call =
+        thread::spawn(move || call_command::join(&worker, credentials, &at, Some(1), &typed, &mut |line| log.lock().unwrap().push(line.to_owned())));
+    // Ask who is there until it is as `wanted`.
+    let reads = |wanted: &str| {
+        let end = SystemTime::now() + 4 * WAIT;
+        while said.lock().unwrap().last().is_none_or(|line| line != wanted) {
+            assert!(!call.is_finished() && SystemTime::now() < end, "{:?}", said.lock().unwrap());
+            lines.send("who".into()).unwrap();
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    reads(&format!("In the call: {ALICE}."));
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(ca.certificate().to_vec())).unwrap();
+    let tls = client_config(roots, None).unwrap();
+    let post = |route: &str, body: &str| {
+        let stream = connect(TcpStream::connect(door).unwrap(), tls.clone(), "localhost".try_into().unwrap()).unwrap();
+        let mut stream = StreamOwned::new(stream.conn, DeadlineSocket::new(stream.sock, Instant::now() + WAIT));
+        let (host, proof) = (format!("localhost:{}", door.port()), URL_SAFE_NO_PAD.encode(&proof));
+        let head = format!("POST /v1/guest/{route} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Type: application/json\r\n");
+        let ask = format!("{head}Content-Length: {}\r\nAuthorization: Bearer {proof}\r\n\r\n{body}", body.len());
+        stream.write_all(ask.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        // The end of the stream may come as an error; what counts is what was read.
+        let _ = stream.read_to_end(&mut answer);
+        assert!(answer.starts_with(b"HTTP/1.1 204"), "{}", String::from_utf8_lossy(&answer));
+    };
+    post("key", &format!("{{\"key\":\"{}\"}}", URL_SAFE_NO_PAD.encode([9; 32])));
+    reads(&format!("In the call: {ALICE}, Guest Vera."));
+    post("leave", "{}");
+    reads(&format!("In the call: {ALICE}."));
+    lines.send("leave".into()).unwrap();
+    call.join().unwrap().unwrap();
     running.stop();
 }
 
@@ -394,5 +484,113 @@ fn a_meeting_is_saved_as_a_calendar_file() {
     }
     assert!(run_file(&mut alice, server, "meeting files").is_none());
     drop(alice);
+    running.stop();
+}
+
+/// An entrance as it faces the internet (T370p), and what trusts its certificate.
+fn public_entrance(data: &Path) -> (GuestLab, Arc<ClientConfig>) {
+    let ca = Authority::create_root("Entrance CA", wall_ms()).unwrap();
+    let new = ca.server_certificate("meet.example.org", wall_ms()).unwrap();
+    let pem = |label: &str, der: &[u8]| format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", STANDARD.encode(der));
+    fs::create_dir_all(data.join("page/app")).unwrap();
+    fs::write(data.join("page/index.html"), "<html lang=\"en\"><script src=\"app/app.js\"></script></html>").unwrap();
+    fs::write(data.join("page/app/app.js.gz"), "program").unwrap();
+    fs::write(data.join("guests.pem"), new.chain.iter().map(|der| pem("CERTIFICATE", der)).collect::<String>()).unwrap();
+    fs::write(data.join("key.pem"), pem("PRIVATE KEY", &new.key_pkcs8)).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(data.join("key.pem"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let files = "certificate = \"guests.pem\"\nkey = \"key.pem\"\npage = \"page\"\n";
+    let settings = format!("[guests]\nlisten = \"127.0.0.1:0\"\nhost = \"meet.example.org:8443\"\n{files}");
+    fs::write(data.join("guests.toml"), settings).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(ca.certificate().to_vec())).unwrap();
+    (guest_lab::load(data).unwrap().unwrap(), client_config(roots, None).unwrap())
+}
+
+/// T370r.
+#[test]
+fn guests_are_invited_with_a_link_that_leads_to_the_meeting() {
+    let (fixture, running) = Fixture::new(OFFERED);
+    running.stop();
+    let folder = fixture.directory.0.join("entrance");
+    let (entrance, tls) = public_entrance(&folder);
+    let door = entrance.local_addr().unwrap();
+    let running = start_with("127.0.0.1:0", fixture.reopen(), clock_now(&AtomicU64::new(0)) + STEP_MS, OFFERED, Vec::new(), Some(entrance));
+    let mut alice = fixture.sign_in(&running, 0);
+    let room = alice.create_room("Plans", &[]).unwrap();
+    // What a guest's browser gets for what the link looks up.
+    let looked_up = |link: &str| {
+        let link = JoinLink::parse(link).unwrap();
+        assert_eq!((link.host(), link.port()), ("meet.example.org", 8443));
+        let stream = connect(TcpStream::connect(door).unwrap(), tls.clone(), "meet.example.org".try_into().unwrap()).unwrap();
+        let mut stream = StreamOwned::new(stream.conn, DeadlineSocket::new(stream.sock, Instant::now() + WAIT));
+        let (body, host) = (format!("{{\"code\":\"{}\"}}", link.code().0), "meet.example.org:8443");
+        let head = format!("POST /m/{}/v1/guest/lookup HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\n", link.gate());
+        let ask = format!("{head}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        stream.write_all(ask.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        String::from_utf8(answer).unwrap()
+    };
+
+    let made = done(&mut alice, &room, &format!("meeting guests {} 30 9 Alice A. | Visit", next_wednesday()));
+    let link = made.split_once("The link for guests, which is not shown again: ").unwrap().1.lines().next().unwrap().to_owned();
+    running.advance(1_000);
+    let found = looked_up(&link);
+    assert!(found.starts_with("HTTP/1.1 200") && found.contains("Visit"), "{found}");
+    let mut invite = |rest: &str| run_file(&mut alice, "chat.example.org", &format!("meeting invite {rest}")).unwrap();
+    let said = invite(&format!("{link} 1 vera@example.com, walt@example.com | See you. | {}", folder.display())).unwrap();
+    assert!(said.contains("look at it, and send it"), "{said}");
+    let mail = fs::read_to_string(folder.join("Invitation Visit.eml")).unwrap();
+    assert!(mail.contains("To: vera@example.com,\r\n walt@example.com\r\n") && mail.contains(&format!("From: {ALICE}\r\n")), "{mail}");
+    for (rest, why) in [
+        (format!("{link} vera@example.com"), "The meeting of that link is not in that week"),
+        (format!("{link} 1 vera"), "vera is not an email address."),
+        ("1.1 vera@example.com".into(), "Write the link"),
+    ] {
+        let said = invite(&rest).unwrap_err();
+        assert!(said.starts_with(why), "{rest}: {said}");
+    }
+    drop(alice);
+
+    let installed = Installed::kept_nowhere();
+    let (worker, events) =
+        Worker::start_installed(fixture.endpoint(&running), fixture.devices[0].clone(), WorkerConfig::default(), installed, || {}).unwrap();
+    assert!(worker.sign_in(fixture.credentials(&running, 0)));
+    let next = |wanted: &dyn Fn(&Event) -> bool| {
+        let end = Instant::now() + WAIT;
+        loop {
+            let event = events.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap();
+            if wanted(&event) {
+                return event;
+            }
+        }
+    };
+    next(&|event| matches!(event, Event::GuestLobby(GuestUpdate::Available(true))));
+    let now = clock_now(&running.clock);
+    let draft = GuestMeetingDraft {
+        room,
+        start_ms: now + 60_000,
+        duration: 30,
+        title: "Review".into(),
+        agenda: "private".into(),
+        host_name: "Alice A.".into(),
+        expires_ms: now + 9 * 24 * 60 * 60 * 1000,
+        lobby: true,
+        confirm_direct: false,
+    };
+    assert!(worker.send(Command::GuestLobby(GuestCommand::Create(draft))));
+    let mut invitation = match next(&|event| matches!(event, Event::GuestLobby(GuestUpdate::Link(_)))) {
+        Event::GuestLobby(GuestUpdate::Link(invitation)) => invitation,
+        other => panic!("{other:?}"),
+    };
+    assert!(looked_up(&invitation.link).contains("Review"));
+    assert_eq!(invitation.organizer, Invited { name: "Alice A.".into(), email: ALICE.into() });
+    invitation.guests.push(Invited { name: String::new(), email: "vera@example.com".into() });
+    let to = folder.join("mail.eml");
+    assert!(worker.send(Command::GuestLobby(GuestCommand::SaveInvitation { invitation, to: Some(to.clone()) })));
+    next(&|event| matches!(event, Event::InvitationFile { path } if *path == to));
+    assert!(fs::read_to_string(to).unwrap().contains("To: vera@example.com\r\n"));
+    drop(worker);
     running.stop();
 }

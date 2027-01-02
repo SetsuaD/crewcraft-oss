@@ -41,7 +41,7 @@ fn the_reactions_are_a_fixed_set_in_words() {
 
 #[test]
 fn the_request_and_the_push_have_exact_bytes() {
-    let request = Request::React { room: "r".into(), target: 7, reaction: 2, on: true };
+    let request = Request::React { room: "r".into(), target: 7, reaction: 2.into(), on: true };
     let bytes = encode_request(3, &request).unwrap();
     let mut expected = vec![17, 0, 0, 0, 3, 0, 1, b'r'];
     expected.extend_from_slice(&7u64.to_be_bytes());
@@ -54,9 +54,9 @@ fn the_request_and_the_push_have_exact_bytes() {
         wrong[at..].copy_from_slice(&bad);
         assert!(decode_request(&wrong).is_err(), "{bad:?}");
     }
-    assert!(encode_request(3, &Request::React { room: "r".into(), target: 7, reaction: 9, on: true }).is_err());
+    assert!(encode_request(3, &Request::React { room: "r".into(), target: 7, reaction: 9.into(), on: true }).is_err());
 
-    let push = Push::Reacted { room: "r".into(), cursor: 9, target: 7, author: "bo".into(), reaction: 1, on: false };
+    let push = Push::Reacted { room: "r".into(), cursor: 9, target: 7, author: "bo".into(), reaction: 1.into(), on: false };
     let bytes = encode_push(&push).unwrap();
     let mut expected = vec![72, 0, 1, b'r'];
     expected.extend_from_slice(&9u64.to_be_bytes());
@@ -83,7 +83,7 @@ fn a_reaction_goes_only_on_a_live_message_and_survives_a_restart() {
     ds.react(&room, "alice", post, 2, true, T0 + 3).unwrap();
     ds.react(&room, "alice", post, 2, false, T0 + 4).unwrap();
     let reactions = ds.server().room(&room).unwrap().reactions(post);
-    assert_eq!(reactions.into_iter().collect::<Vec<_>>(), vec![(1, people(&["alice", "bob"]))]);
+    assert_eq!(reactions.into_iter().collect::<Vec<_>>(), vec![(1.into(), people(&["alice", "bob"]))]);
 
     let refused = |error| Err(DurableError::Server(ServerError::Service(error)));
     assert_eq!(ds.react(&room, "bob", post, 7, true, T0 + 5), refused(ServiceError::BadReaction));
@@ -99,7 +99,7 @@ fn a_reaction_goes_only_on_a_live_message_and_survives_a_restart() {
 
     let ds = DurableServer::open(&p).unwrap();
     let reactions = ds.server().room(&room).unwrap().reactions(post);
-    assert_eq!(reactions.into_iter().collect::<Vec<_>>(), vec![(1, people(&["alice", "bob"]))], "replayed");
+    assert_eq!(reactions.into_iter().collect::<Vec<_>>(), vec![(1.into(), people(&["alice", "bob"]))], "replayed");
     fs::remove_file(&p).unwrap();
 }
 
@@ -120,7 +120,7 @@ fn an_older_client_is_sent_other_in_its_place() {
     let room = ds.create_room("alice", "Project").unwrap();
     ds.add_member(&room, "alice", "gus", Role::Guest).unwrap();
     let post = ds.post(&room, "alice", "the plan", T0).unwrap();
-    let react = encode(&encode_request(1, &Request::React { room: room.clone(), target: post, reaction: 3, on: true }).unwrap()).unwrap();
+    let react = encode(&encode_request(1, &Request::React { room: room.clone(), target: post, reaction: 3.into(), on: true }).unwrap()).unwrap();
     let answer = frames(&Connection::new("alice").receive_durable(&mut ds, &react, T0 + 1).unwrap());
     let (_, response) = decode_response(&answer[0]).unwrap();
     let Response::Ok { cursor } = response else { panic!("not Ok: {response:?}") };
@@ -128,15 +128,15 @@ fn an_older_client_is_sent_other_in_its_place() {
     let sync = encode(&encode_request(2, &Request::Sync { room: room.clone(), cursor: post }).unwrap()).unwrap();
     let with = frames(&Connection::with_features("alice", FEATURE_REACTIONS).receive_durable(&mut ds, &sync, T0 + 2).unwrap());
     let pushed: Vec<Push> = with.iter().skip(1).map(|frame| decode_push(frame).unwrap()).collect();
-    assert_eq!(pushed, vec![Push::Reacted { room: room.clone(), cursor, target: post, author: "alice".into(), reaction: 3, on: true }]);
+    assert_eq!(pushed, vec![Push::Reacted { room: room.clone(), cursor, target: post, author: "alice".into(), reaction: 3.into(), on: true }]);
     let without = frames(&Connection::new("alice").receive_durable(&mut ds, &sync, T0 + 2).unwrap());
     let pushed: Vec<Push> = without.iter().skip(1).map(|frame| decode_push(frame).unwrap()).collect();
     assert_eq!(pushed, vec![Push::Other { room: room.clone(), cursor }], "it still advances the cursor");
 
-    let missing = encode(&encode_request(3, &Request::React { room: room.clone(), target: 999, reaction: 1, on: true }).unwrap()).unwrap();
+    let missing = encode(&encode_request(3, &Request::React { room: room.clone(), target: 999, reaction: 1.into(), on: true }).unwrap()).unwrap();
     let answer = frames(&Connection::new("alice").receive_durable(&mut ds, &missing, T0 + 3).unwrap());
     assert_eq!(decode_response(&answer[0]).unwrap(), (3, Response::Error { code: E_NO_SUCH_MESSAGE, detail: String::new() }));
-    let guest = encode(&encode_request(4, &Request::React { room: room.clone(), target: post, reaction: 1, on: true }).unwrap()).unwrap();
+    let guest = encode(&encode_request(4, &Request::React { room: room.clone(), target: post, reaction: 1.into(), on: true }).unwrap()).unwrap();
     let answer = frames(&Connection::new("gus").receive_durable(&mut ds, &guest, T0 + 4).unwrap());
     assert_eq!(decode_response(&answer[0]).unwrap(), (4, Response::Error { code: E_NOT_ALLOWED, detail: String::new() }));
     fs::remove_file(&p).unwrap();
@@ -147,7 +147,14 @@ fn the_client_keeps_who_reacted_with_what() {
     let mut inbox = Inbox::new("alice", Settings::new("alice"));
     inbox.follow("general", false);
     inbox.on_push(Push::Posted { room: "general".into(), cursor: 1, author: "bob".into(), html: "<p>plan</p>".into(), mentions: Vec::new() }, T0, 0);
-    let react = |cursor, author: &str, reaction, on| Push::Reacted { room: "general".into(), cursor, target: 1, author: author.into(), reaction, on };
+    let react = |cursor, author: &str, reaction: u8, on| Push::Reacted {
+        room: "general".into(),
+        cursor,
+        target: 1,
+        author: author.into(),
+        reaction: reaction.into(),
+        on,
+    };
     assert_eq!(inbox.on_push(react(2, "bob", 1, true), T0, 0).unwrap().0, Apply::Applied);
     inbox.on_push(react(3, "cy", 1, true), T0, 0);
     inbox.on_push(react(4, "cy", 2, true), T0, 0);
@@ -156,5 +163,5 @@ fn the_client_keeps_who_reacted_with_what() {
     assert_eq!(inbox.on_push(react(3, "cy", 1, false), T0, 0).unwrap().0, Apply::Duplicate);
     let view = inbox.view("general").unwrap();
     assert_eq!(view.cursor(), 5, "each reaction advances the cursor");
-    assert_eq!(view.reactions().get(&1).cloned().unwrap().into_iter().collect::<Vec<_>>(), vec![(1, people(&["bob", "cy"]))]);
+    assert_eq!(view.reactions().get(&1).cloned().unwrap().into_iter().collect::<Vec<_>>(), vec![(1.into(), people(&["bob", "cy"]))]);
 }

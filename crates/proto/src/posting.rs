@@ -1,7 +1,8 @@
 //! Who can write in a room (task T521): everyone, or only its admins and owners, with or without replies by everyone.
-//! Announced by `more::POSTING`.
+//! Announced by `more::POSTING`. Single members an admin lets post there all the same (task T540): `more::POSTERS`.
 //!
-//! Owns: the rule, its texts and codes, and the frame that tells a person the rules of their rooms. Used by the server's
+//! Owns: the rule, its texts and codes, the frame that tells a person the rules of their rooms, and the one that says
+//! who is let post. Used by the server's
 //! `room_service` and `connection`, and by the client's session.
 //!
 //! Wire (integers big-endian; `str` is a `u16` byte length then UTF-8):
@@ -10,12 +11,18 @@
 //! - posting frame: `u8 tag (174) | u32 id | u16 n | n × (str room | u8 rule (1 replies, 2 admins) | u8 free (0 or 1))`,
 //!   after the archived-rooms frame, or the details frame where that is not sent, with the same id: the listed rooms that
 //!   have a rule, strictly ordered. `free` says that the rule does not hold for the person who asks.
+//! - posters frame: `u8 tag (176) | u32 id | u16 n | n × str address`, before the members frame that answers a
+//!   `ListMembers`, with the same id: the members let post, and the services that may post and not only suggest
+//!   messages (task T555), strictly ordered, at most `MAX_LISTED_MEMBERS`.
 
+use crate::members::MAX_LISTED_MEMBERS;
 use crate::message::{CodecError, MAX_NAME};
-use crate::request::{MAX_ROOMS, read_array, read_bool, read_string, read_u32, write_str};
+use crate::request::{MAX_AUTHOR, MAX_ROOMS, read_array, read_bool, read_string, read_u32, write_str};
 
 /// The first byte of a posting frame.
 pub const POSTING_TAG: u8 = 174;
+/// The first byte of a posters frame.
+pub const POSTERS_TAG: u8 = 176;
 
 /// Who can write in a room.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,7 +56,7 @@ impl Posting {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rule {
     pub posting: Posting,
-    /// It does not hold for the person: they are an admin or an owner.
+    /// It does not hold for the person: they are an admin or an owner, or one of them lets the person post.
     pub free: bool,
 }
 
@@ -112,6 +119,44 @@ pub fn decode_posting(bytes: &[u8]) -> Result<(u32, Vec<(String, Rule)>), CodecE
         return Err(CodecError::TrailingBytes);
     }
     Ok((id, rooms))
+}
+
+/// The posters frame of the `ListMembers` request `id`. `FieldLength` for more than `MAX_LISTED_MEMBERS` people or an
+/// address outside its length, `BadKind(POSTERS_TAG)` for addresses not strictly ordered.
+pub fn encode_posters(id: u32, people: &[String]) -> Result<Vec<u8>, CodecError> {
+    let count = u16::try_from(people.len()).ok().filter(|_| people.len() <= MAX_LISTED_MEMBERS).ok_or(CodecError::FieldLength)?;
+    check_people(people)?;
+    let mut out = vec![POSTERS_TAG];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&count.to_be_bytes());
+    for person in people {
+        write_str(&mut out, person, 1, MAX_AUTHOR)?;
+    }
+    Ok(out)
+}
+
+/// Read exactly one posters frame: its request id and the addresses.
+pub fn decode_posters(bytes: &[u8]) -> Result<(u32, Vec<String>), CodecError> {
+    let mut pos = 0;
+    let [tag] = read_array::<1>(bytes, &mut pos)?;
+    if tag != POSTERS_TAG {
+        return Err(CodecError::BadKind(tag));
+    }
+    let id = read_u32(bytes, &mut pos)?;
+    let count = usize::from(u16::from_be_bytes(read_array(bytes, &mut pos)?));
+    if count > MAX_LISTED_MEMBERS {
+        return Err(CodecError::FieldLength);
+    }
+    let people = (0..count).map(|_| read_string(bytes, &mut pos, 1, MAX_AUTHOR)).collect::<Result<Vec<_>, _>>()?;
+    check_people(&people)?;
+    if pos != bytes.len() {
+        return Err(CodecError::TrailingBytes);
+    }
+    Ok((id, people))
+}
+
+fn check_people(people: &[String]) -> Result<(), CodecError> {
+    if people.is_sorted_by(|a, b| a < b) { Ok(()) } else { Err(CodecError::BadKind(POSTERS_TAG)) }
 }
 
 fn check_order(rooms: &[(String, Rule)]) -> Result<(), CodecError> {

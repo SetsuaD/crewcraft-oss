@@ -70,6 +70,107 @@ pub const GROUPS: u64 = 524_288;
 /// Who can write in a room, and setting it: `posting` (task T521).
 pub const POSTING: u64 = 1_048_576;
 
+/// Teams and their channels: `teams` (task T533).
+pub const TEAMS: u64 = 2_097_152;
+
+/// Single members who can post where only admins may: `members::MemberChange::AllowPosts`, `posting::encode_posters` (task
+/// T540).
+pub const POSTERS: u64 = 4_194_304;
+
+/// Channels shared by several teams: `teams::TeamAsk::Share`, `teams::encode_shared` (task T539).
+pub const SHARED: u64 = 8_388_608;
+
+/// The library of each room, folders and documents with versions: `library` (task T541).
+pub const LIBRARIES: u64 = 16_777_216;
+
+/// Messages that service accounts suggest to a person: `suggestions` (task T553).
+pub const SUGGESTIONS: u64 = 67_108_864;
+
+/// A service may read rooms it is not in, so the app says so under their members (task T554). A server grants it only while
+/// that is so.
+pub const SERVICE_LOOKS: u64 = 134_217_728;
+
+/// A new team can start with the channels of another: `teams::TeamAsk::CreateLike` (task T556).
+pub const LIKE_TEAMS: u64 = 268_435_456;
+
+/// Who came to a meeting, and when: `attendance` (task T557).
+pub const ATTENDANCE: u64 = 536_870_912;
+
+/// The notes of a meeting, which its room writes together: `meeting_notes` (task T558).
+pub const MEETING_NOTES: u64 = 1_073_741_824;
+/// When people work: `work_hours` (task T559).
+pub const WORK_HOURS: u64 = 2_147_483_648;
+/// The people of the server with their details, and who reports to whom: `directory` (task T560).
+pub const DIRECTORY: u64 = 4_294_967_296;
+/// The pictures people give of themselves: `pictures` (task T561).
+pub const PICTURES: u64 = 8_589_934_592;
+/// Messages the server sends again and again: `later::Repeat` (task T563).
+pub const REPEATS: u64 = 17_179_869_184;
+/// Who may speak, show a camera and share a screen in a call: `call_roles` (task T565).
+pub const CALL_ROLES: u64 = 34_359_738_368;
+/// Those of a meeting, chosen before it begins: `call_roles` (task T566).
+pub const MEETING_ROLES: u64 = 68_719_476_736;
+/// Meetings that repeat: `series` (task T569).
+pub const MEETING_SERIES: u64 = 137_438_953_472;
+/// Whether people come to a meeting: `answers` (task T570).
+pub const MEETING_ANSWERS: u64 = 274_877_906_944;
+
+/// When the people of a room are taken, to find a time for a meeting: `free_times` (task T571).
+pub const FREE_TIMES: u64 = 549_755_813_888;
+
+/// An administrator looks after the people of the server: `administration` (task T572). Only they are granted it.
+pub const ADMINISTRATION: u64 = 1_099_511_627_776;
+
+/// What is behind the links in messages: `link_previews` (task T579). A server grants it only when its operator lists sites.
+pub const LINK_PREVIEWS: u64 = 2_199_023_255_552;
+
+/// How the sound of a call was for a person: `call_report` (task T580).
+pub const CALL_REPORTS: u64 = 4_398_046_511_104;
+
+/// The server hands out newer versions of the app itself: `app_update::PackagePart` (task T598).
+pub const APP_PACKAGES: u64 = 8_796_093_022_208;
+
+/// A person gets an invitation for another device of theirs: `devices::AuthenticatorCode` (task T630).
+pub const DEVICE_CODES: u64 = 17_592_186_044_416;
+
+/// The names of the guests in a call: `push::Push::CallGuests` (task T370k2).
+pub const CALL_GUESTS: u64 = 35_184_372_088_832;
+
+/// The server has an entrance for guests, and says where a link leads: `guest::GuestReply::Place` (task T370r).
+pub const GUEST_LINKS: u64 = 70_368_744_177_664;
+
+/// How long a room keeps its messages, and an administrator says so: `keeping` (task T639).
+pub const KEEPING: u64 = 140_737_488_355_328;
+
+/// The server's stickers, `stickers` (task T641).
+pub const STICKERS: u64 = 281_474_976_710_656;
+
+/// Reactions with any emoji, not only the six with a name, `reaction` (task T643).
+pub const ANY_REACTION: u64 = 562_949_953_421_312;
+
+/// The tabs of a room, `tabs` (task T645).
+pub const TABS: u64 = 1_125_899_906_842_624;
+
+/// A series of meetings that goes on differently from one of them on: `series::SeriesAct::Plan` (task T646).
+pub const SERIES_PLANS: u64 = 2_251_799_813_685_248;
+/// Another time that somebody proposes for a meeting: `answers::AnswerAct::Propose`, `Proposed` and `ProposedBetween` (task T647),
+/// together with `MEETING_ANSWERS`.
+pub const PROPOSED_TIMES: u64 = 4_503_599_627_370_496;
+/// Places to meet, and which meetings have one, `venues` (task T648).
+pub const VENUES: u64 = 9_007_199_254_740_992;
+/// A call on hold: `call_acts::CallAct::Hold`, and who has it on hold (task T649). Ringing somebody into a call:
+/// `CallAct::Ring`, `Push::CallRung`, and who is rung (task T650). Together with `CALL_ROLES`.
+pub const CALL_HOLD: u64 = 18_014_398_509_481_984;
+/// Small groups in a call (`call_groups`, task T652): `CallAct::Split`, `CallAct::Place`, and who is in which. Together with
+/// `CALL_HOLD`.
+pub const CALL_GROUPS: u64 = 36_028_797_018_963_968;
+/// The organization's name, theme and colors, as its server has them: `server_look` (task T653).
+pub const SERVER_LOOK: u64 = 72_057_594_037_927_936;
+/// What the organization lets its people do: `rules` (task T656).
+pub const RULES: u64 = 144_115_188_075_855_872;
+/// Groups of people, made and changed by an administrator: `people_groups::GroupAct` (task T657).
+pub const GROUP_CHANGES: u64 = 288_230_376_151_711_744;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -91,4 +192,41 @@ pub const ALL: u64 = MENTIONS_ONLY
     | CALL_ACTS
     | ABSENCE
     | GROUPS
-    | POSTING;
+    | POSTING
+    | TEAMS
+    | POSTERS
+    | SHARED
+    | LIBRARIES
+    | SUGGESTIONS
+    | SERVICE_LOOKS
+    | LIKE_TEAMS
+    | ATTENDANCE
+    | MEETING_NOTES
+    | WORK_HOURS
+    | DIRECTORY
+    | PICTURES
+    | REPEATS
+    | CALL_ROLES
+    | MEETING_ROLES
+    | MEETING_SERIES
+    | MEETING_ANSWERS
+    | FREE_TIMES
+    | ADMINISTRATION
+    | LINK_PREVIEWS
+    | CALL_REPORTS
+    | APP_PACKAGES
+    | DEVICE_CODES
+    | CALL_GUESTS
+    | GUEST_LINKS
+    | KEEPING
+    | STICKERS
+    | ANY_REACTION
+    | TABS
+    | SERIES_PLANS
+    | PROPOSED_TIMES
+    | VENUES
+    | CALL_HOLD
+    | CALL_GROUPS
+    | SERVER_LOOK
+    | RULES
+    | GROUP_CHANGES;

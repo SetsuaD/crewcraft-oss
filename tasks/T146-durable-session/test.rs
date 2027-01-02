@@ -222,10 +222,10 @@ fn a_fatal_request_suppresses_replies_and_keeps_earlier_journaled_posts() {
         let mut session = Session::new("alice", server_side());
         let mut input = framed_hello(1, 3);
         input.extend(framed_request(39, &Request::Post { room: room.clone(), text: "check history after reconnecting".into() }));
-        input.extend(encode(&[99, 0, 0, 0, 40]).unwrap());
+        input.extend(encode(&[255, 0, 0, 0, 40]).unwrap());
 
         let result = session.receive_durable(&mut server, &input, 0);
-        let expected = SessionError::Conn(ConnError::Request(CodecError::BadKind(99)));
+        let expected = SessionError::Conn(ConnError::Request(CodecError::BadKind(255)));
         assert!(matches!(result, Err(DurableSessionError::Protocol(error)) if error == expected));
         assert_eq!(session.phase(), Phase::Closed);
     }

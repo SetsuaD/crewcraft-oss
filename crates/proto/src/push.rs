@@ -28,9 +28,14 @@
 //!   keys of the open call's participants; and tag 78 `CallSealed`: `u64 call | str from | u64 kid | u16 length | bytes`,
 //!   a sender key sealed to the person syncing. Both follow `CallState` (cursor 0, advance nothing), only with
 //!   `request::FEATURE_CALLS`.
-//! - tag 72 `Reacted` (task T341a): `u64 target | str author | u8 reaction (1 to REACTIONS.len()) | u8 on (0 or 1)`.
+//! - tag 93 `CallRung` (task T650): `u64 call | u64 number | str by`: `by` rings this person into the room's open call, and
+//!   `number` is larger each time. After its `CallState`, only with `more::CALL_HOLD`.
+//! - tag 92 `CallGuests` (task T370k2): `u64 call | u8 count | count × (u64 guest | str name (1 to MAX_GUEST_NAME_BYTES))`,
+//!   the guests in the open call of a guest meeting, none of them too. After `CallState` (cursor 0, advances nothing), only
+//!   with `more::CALL_GUESTS`.
+//! - tag 72 `Reacted` (task T341a): `u64 target | str author | reaction (see `reaction`) | u8 on (0 or 1)`.
 //!   An event of its own: it advances the cursor like `Other`. A client that did not agree to
-//!   `request::FEATURE_REACTIONS` is sent `Other` in its place.
+//!   `request::FEATURE_REACTIONS`, or with any other emoji to `more::ANY_REACTION`, is sent `Other` in its place.
 //! - tag 79 `Pinned` (task T343): `u64 target | str author | str html | u8 edited (0 or 1)`. The room's current pin
 //!   follows every successful Sync when `request::FEATURE_PINS_SAVED` was agreed, including a sync whose event tail
 //!   has a gap. Its cursor is the room-head revision and advances no timeline. A zero target with empty fields and
@@ -72,7 +77,9 @@
 //! `request::MAX_AUTHOR` bytes; `html` is 0 to `MAX_HTML` bytes; at most `MAX_MENTIONS` mentions. A client that did not
 //! agree to `request::FEATURE_LONG_ADDRESSES` refuses an address over `MAX_NAME` bytes: `shorten_addresses` first.
 
+use crate::guest::{MAX_GUEST_ENTRIES, MAX_GUEST_NAME_BYTES};
 use crate::message::{CodecError, MAX_NAME};
+use crate::reaction::Reaction;
 use crate::request::MAX_AUTHOR;
 
 /// Below `u16::MAX`, the largest length a `str` prefix can carry. A rendered 4,000-character message is at most about
@@ -114,12 +121,16 @@ pub const QUOTED: u8 = 89;
 pub const FORWARDED: u8 = 90;
 /// The tag of `Push::Marked` (task T441).
 pub const MARKED: u8 = 91;
+/// The tag of `Push::CallGuests` (task T370k2).
+pub const CALL_GUESTS: u8 = 92;
+/// The tag of `Push::CallRung` (task T650).
+pub const CALL_RUNG: u8 = 93;
 /// The most participants a `CallState` lists.
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
 pub const REACTED: u8 = 72;
-/// The reactions, by code: code `n` is `REACTIONS[n - 1]` (task T341a). A fixed set, as Teams has, named in words: the
-/// bundled font has no emoji, and a fixed set keeps imported reactions and every client in step.
+/// The reactions with a name, by code: code `n` is `REACTIONS[n - 1]` (task T341a). Any other emoji is one too
+/// (`reaction::Reaction`, task T643).
 pub const REACTIONS: [&str; 6] = ["Like", "Heart", "Laugh", "Surprised", "Sad", "Angry"];
 
 /// The name of reaction `code`, or `None` for a code outside `REACTIONS`.
@@ -234,7 +245,7 @@ pub enum Push {
         cursor: u64,
         target: u64,
         author: String,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
     },
     /// `room` is an archive room: read-only, imported from another system (task T350d1). `cursor` is 0.
@@ -289,6 +300,22 @@ pub enum Push {
         cursor: u64,
         call: u64,
         keys: Vec<(String, [u8; 32])>,
+    },
+    /// The guests in the open call, by number, with the names they gave (task T370k2). `cursor` is 0.
+    CallGuests {
+        room: String,
+        cursor: u64,
+        call: u64,
+        guests: Vec<(u64, String)>,
+    },
+    /// `by` rings the person syncing into the open call (task T650). `cursor` is 0.
+    CallRung {
+        room: String,
+        cursor: u64,
+        call: u64,
+        /// Larger each time somebody rings them into this call.
+        number: u64,
+        by: String,
     },
     /// `from`'s key `kid` for the call, sealed to the person syncing (task T360d2). `cursor` is 0.
     CallSealed {
@@ -387,6 +414,7 @@ pub fn shorten_addresses(push: &mut Push) {
         }
         Push::CallKeys { keys, .. } => keys.iter_mut().for_each(|(person, _)| cut(person)),
         Push::CallSealed { from, .. } => cut(from),
+        Push::CallRung { by, .. } => cut(by),
         Push::CallState { started_by, participants, .. } => {
             cut(started_by);
             participants.iter_mut().for_each(cut);
@@ -402,6 +430,7 @@ pub fn shorten_addresses(push: &mut Push) {
         | Push::Other { .. }
         | Push::Archived { .. }
         | Push::GuestLobbyState { .. }
+        | Push::CallGuests { .. }
         | Push::Sent { .. }
         | Push::Threaded { .. }
         | Push::Marked { .. }
@@ -489,15 +518,12 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&cursor.to_be_bytes());
         }
         Push::Reacted { room, cursor, target, author, reaction, on } => {
-            if reaction_name(*reaction).is_none() {
-                return Err(CodecError::BadKind(*reaction));
-            }
             out.push(REACTED);
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&target.to_be_bytes());
             write_str(&mut out, author, 1, MAX_AUTHOR)?;
-            out.push(*reaction);
+            reaction.write(&mut out)?;
             out.push(u8::from(*on));
         }
         Push::Archived { room, cursor } => {
@@ -541,6 +567,28 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
                 write_str(&mut out, person, 1, MAX_AUTHOR)?;
                 out.extend_from_slice(key);
             }
+        }
+        Push::CallGuests { room, cursor, call, guests } => {
+            if guests.len() > MAX_GUEST_ENTRIES {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(CALL_GUESTS);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            out.extend_from_slice(&call.to_be_bytes());
+            out.push(guests.len() as u8);
+            for (guest, name) in guests {
+                out.extend_from_slice(&guest.to_be_bytes());
+                write_str(&mut out, name, 1, MAX_GUEST_NAME_BYTES)?;
+            }
+        }
+        Push::CallRung { room, cursor, call, number, by } => {
+            out.push(CALL_RUNG);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            for number in [cursor, call, number] {
+                out.extend_from_slice(&number.to_be_bytes());
+            }
+            write_str(&mut out, by, 1, MAX_AUTHOR)?;
         }
         Push::CallSealed { room, cursor, call, from, kid, sealed } => {
             if sealed.is_empty() || sealed.len() > crate::request::MAX_SEALED {
@@ -674,6 +722,8 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         && tag != QUOTED
         && tag != FORWARDED
         && tag != MARKED
+        && tag != CALL_GUESTS
+        && tag != CALL_RUNG
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -800,6 +850,22 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             }
             Push::CallKeys { room, cursor, call, keys }
         }
+        CALL_GUESTS => {
+            let call = read_u64(bytes, &mut pos)?;
+            let count = usize::from(read_u8(bytes, &mut pos)?);
+            if count > MAX_GUEST_ENTRIES {
+                return Err(CodecError::FieldLength);
+            }
+            let mut guests = Vec::with_capacity(count);
+            for _ in 0..count {
+                guests.push((read_u64(bytes, &mut pos)?, read_string(bytes, &mut pos, 1, MAX_GUEST_NAME_BYTES)?));
+            }
+            Push::CallGuests { room, cursor, call, guests }
+        }
+        CALL_RUNG => {
+            let (call, number) = (read_u64(bytes, &mut pos)?, read_u64(bytes, &mut pos)?);
+            Push::CallRung { room, cursor, call, number, by: read_string(bytes, &mut pos, 1, MAX_AUTHOR)? }
+        }
         CALL_SEALED => {
             let call = read_u64(bytes, &mut pos)?;
             let from = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
@@ -832,10 +898,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         REACTED => {
             let target = read_u64(bytes, &mut pos)?;
             let author = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
-            let reaction = read_u8(bytes, &mut pos)?;
-            if reaction_name(reaction).is_none() {
-                return Err(CodecError::BadKind(reaction));
-            }
+            let reaction = Reaction::read(bytes, &mut pos)?;
             let on = match read_u8(bytes, &mut pos)? {
                 0 => false,
                 1 => true,

@@ -1,0 +1,28 @@
+{
+  "id": "T370m-readable-beginning",
+  "title": "Let a browser find the keyframes in a call's encrypted pictures",
+  "crate": "crewcraft-call-crypto",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft-media/src/lib.rs",
+    "crates/call-crypto/Cargo.toml",
+    "crates/call-crypto/src/lib.rs",
+    "crates/call-crypto/src/pictures.rs",
+    "crates/call-media/Cargo.toml",
+    "crates/call-media/src/lib.rs",
+    "crates/call-media/src/video.rs",
+    "crates/call-media/tests/t457_call_pictures.rs",
+    "crates/media-pace/src/lib.rs",
+    "docs/CALLS.md"
+  ],
+  "test_path": "crates/call-crypto/tests/t370m_pictures.rs",
+  "test_cmd": "cargo test -p crewcraft-call-crypto --test t370m_pictures",
+  "depends_on": [
+    "T370k-guest-call"
+  ],
+  "spec": "Give every picture frame of a call a readable beginning, as docs/CALLS.md 'What of a frame can be read' says, so that a browser's VP8 receiver finds keyframes before the frame is decrypted. The beginning is authenticated with the frame. The mark that a picture is shown gets a key id and a count of its own, and the media server passes it only to those who do not get the picture, because a browser cannot leave a frame out. The apps and the browser share this code in crates/call-crypto, where the call keys moved from apps/crewcraft.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md"
+  ]
+}

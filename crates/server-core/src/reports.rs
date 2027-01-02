@@ -6,7 +6,7 @@
 //!
 //! What a moderator does with a report goes in the audit log, through `DurableServer::take_moderated`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crewcraft_proto::new_room::MAX_ROOM_NAME;
 use crewcraft_proto::reports::{Handle, MAX_LISTED_REPORTS, MAX_REASON, MAX_REPORTED, Report, Reports};
@@ -21,7 +21,7 @@ use crate::server::{Server, ServerError};
 /// The most open reports one person has.
 pub const MAX_OPEN_REPORTS: usize = 20;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Open {
     /// The number of the last one there was.
     last: u64,
@@ -49,6 +49,11 @@ impl Open {
     /// Every report of the message is done with.
     pub(crate) fn close(&mut self, slug: &str, target: u64) {
         self.reports.retain(|_, report| report.slug != slug || report.target != target);
+    }
+
+    /// The messages of `slug` that somebody reported and no moderator has seen to.
+    pub(crate) fn reported_in(&self, slug: &str) -> BTreeSet<u64> {
+        self.reports.values().filter(|report| report.slug == slug).map(|report| report.target).collect()
     }
 }
 
@@ -138,11 +143,11 @@ impl DurableServer {
         let open = &self.server.reports.reports;
         let listed = open.iter().take(MAX_LISTED_REPORTS).map(|(number, report)| {
             let slug = &report.slug;
-            let name = if crate::direct::is_direct(&self.server, slug) { "" } else { self.server.room_name(slug).unwrap_or(slug) };
+            let name = crate::teams::full_name(&self.server, slug).filter(|_| !crate::direct::is_direct(&self.server, slug)).unwrap_or_default();
             let there = self.previews.get(slug).is_some_and(|messages| messages.contains_key(&report.target));
             Report {
                 number: *number,
-                room: start_of(name, MAX_ROOM_NAME).to_owned(),
+                room: start_of(&name, MAX_ROOM_NAME).to_owned(),
                 deletable: there && self.server.room(slug).is_ok_and(|room| !room.is_imported()),
                 author: report.author.clone(),
                 reporter: report.reporter.clone(),

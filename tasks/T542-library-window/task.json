@@ -1,0 +1,34 @@
+{
+  "id": "T542-library-window",
+  "title": "A room's library in the app",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft-server/tests/t542_library_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/library_commands.rs",
+    "apps/crewcraft/src/library_desk.rs",
+    "apps/crewcraft/src/phone_files.rs",
+    "apps/crewcraft/src/transfers.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/direct.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/library_page.rs",
+    "crates/ui-model/src/lib.rs",
+    "crates/ui-model/src/library.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t542_library_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t542_library_window",
+  "depends_on": [
+    "T541-room-libraries"
+  ],
+  "spec": "A room's header has the button Library, in the person's own notes Your files, which opens the library in the conversation's place, on a wide window and a phone. The page shows the way from the top and what is in the folder, a hundred at a time. Whoever may change the library makes folders, adds files (a typed path, files dropped onto the window, a phone's own pickers), renames, moves and copies an entry by taking it up and putting it down in another folder, deletes after a question, restores from the bin, and gives a document another version or an earlier one again. A reader opens folders, saves any version and sees who made it. What others do shows up by itself. A file whose name the folder has already is offered as the next version; a version the person has not seen is never written over. What came of a file is said, also when the page was closed meanwhile. Everything works by keyboard: Esc or Back puts the innermost thing away, then goes up a folder, then closes the page. Without libraries on the server there is no button.",
+  "status": "done",
+  "context": [
+    "docs/FILES.md",
+    "crates/desktop-ui/src/forward.rs",
+    "apps/crewcraft/src/transfers.rs"
+  ]
+}

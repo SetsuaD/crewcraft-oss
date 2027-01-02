@@ -1,5 +1,6 @@
-//! Draws a message's words with their formatting, and its links (tasks T473, T474). What they are comes from `text::formatted`;
-//! which words name the reader, from `mentions::named`. Called by the feed's bubbles in `lib.rs`; opens nothing itself.
+//! Draws a message's words with their formatting, and its links (tasks T473, T474), and its titles (T537). What they are
+//! comes from `text::formatted`; which words name the reader, from `mentions::named`. Called by the feed's bubbles in
+//! `lib.rs`; opens nothing itself.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use egui::{
     TextStyle, Ui, Vec2, WidgetInfo,
 };
 
+use crate::emoji;
 use crate::text::{Block, Formatted, Kind, formatted};
 
 /// The least contrast of text against what is behind it (WCAG 2.2 AA).
@@ -25,6 +27,7 @@ const ITEM_INDENT: f32 = 24.0;
 const MARK_GAP: f32 = 6.0;
 const QUOTE_INDENT: f32 = 12.0;
 const CODE_MARGIN: f32 = 6.0;
+const BANNER_MARGIN: f32 = 8.0;
 
 /// What a person did to a message's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,9 +36,10 @@ pub(crate) enum Did {
     Opened(String),
 }
 
-/// Whether `words` are one piece of text without any format.
+/// Whether `words` are one piece of text without any format, and without emoji, which have a font of their own.
 pub(crate) fn is_plain(words: &Formatted, named: &[Range<usize>]) -> bool {
-    matches!(words.blocks[..], [Block { kind: Kind::Lines, .. }]) && words.formats.is_empty() && words.links.is_empty() && named.is_empty()
+    let one = matches!(words.blocks[..], [Block { kind: Kind::Lines, .. }]);
+    one && words.formats.is_empty() && words.links.is_empty() && named.is_empty() && !emoji::any(&words.text)
 }
 
 /// Reads messages, keeping what it read for as long as they are on the screen.
@@ -61,7 +65,7 @@ fn solid(color: Color32) -> Color {
 pub(crate) fn words_ui(ui: &mut Ui, words: &Formatted, named: &[Range<usize>], fill: Color32) -> (Response, Option<Did>) {
     match &words.blocks[..] {
         [only] if only.kind == Kind::Lines => {
-            let label = Label::new(job(ui, words, named, &only.range, fill)).wrap().sense(Sense::click());
+            let label = Label::new(job(ui, words, named, only, fill)).wrap().sense(Sense::click());
             let (at, galley, response) = label.layout_in_ui(ui);
             response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), &words.text));
             let did = galley_ui(ui, words, &only.range, &galley, at, &response, response.has_focus());
@@ -81,23 +85,34 @@ struct Placed<'a> {
 
 /// Lines, lists, quotes and code under one another. To the keyboard and a screen reader they are one message.
 fn blocks_ui(ui: &mut Ui, words: &Formatted, blocks: &[Block], named: &[Range<usize>], fill: Color32) -> (Response, Option<Did>) {
-    let code = code_color(ui, fill);
+    let (code, banner) = (code_color(ui, fill), banner_color(ui, fill));
+    // The word over an announcement's headline.
+    let word_font = TextStyle::Small.resolve(ui.style());
+    let word_height = ui.fonts_mut(|fonts| fonts.row_height(&word_font));
     let (mut placed, mut size): (Vec<Placed<'_>>, _) = (Vec::new(), Vec2::ZERO);
     for block in blocks {
         let (indent, around) = match block.kind {
-            Kind::Lines => (0.0, 0.0),
+            Kind::Lines | Kind::Title => (0.0, 0.0),
             Kind::Quote => (QUOTE_INDENT, 0.0),
             Kind::Code => (CODE_MARGIN, CODE_MARGIN),
             Kind::Item(steps) => (ITEM_INDENT * (steps as f32 + 1.0), 0.0),
+            Kind::Announcement => (QUOTE_INDENT, BANNER_MARGIN),
         };
-        let behind = if block.kind == Kind::Code { code } else { fill };
-        let mut job = job(ui, words, named, &block.range, behind);
+        let above = if block.kind == Kind::Announcement { word_height } else { 0.0 };
+        let behind = match block.kind {
+            Kind::Code => code,
+            Kind::Announcement => banner,
+            _ => fill,
+        };
+        let mut job = job(ui, words, named, block, behind);
         job.wrap.max_width = (ui.available_width() - indent - around).max(1.0);
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
         let items = matches!(block.kind, Kind::Item(_)) && placed.last().is_some_and(|last| matches!(last.block.kind, Kind::Item(_)));
         let top = if placed.is_empty() { 0.0 } else { size.y + if items { 2.0 } else { 6.0 } };
-        size = Vec2::new(size.x.max(indent + galley.size().x + around), top + galley.size().y + 2.0 * around);
-        placed.push(Placed { block, galley, indent, top: top + around });
+        // The band of an announcement goes over the whole message.
+        let wide = if block.kind == Kind::Announcement { ui.available_width() } else { indent + galley.size().x + around };
+        size = Vec2::new(size.x.max(wide), top + above + galley.size().y + 2.0 * around);
+        placed.push(Placed { block, galley, indent, top: top + around + above });
     }
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), &words.text));
@@ -107,7 +122,7 @@ fn blocks_ui(ui: &mut Ui, words: &Formatted, blocks: &[Block], named: &[Range<us
         let at = rect.min + Vec2::new(*indent, *top);
         let place = Rect::from_min_size(at, galley.size());
         match block.kind {
-            Kind::Lines => {}
+            Kind::Lines | Kind::Title => {}
             Kind::Quote => {
                 let bar = Rect::from_min_max(egui::pos2(rect.left(), place.top()), egui::pos2(rect.left() + 3.0, place.bottom()));
                 ui.painter().rect_filled(bar, 1.5, visuals.weak_text_color());
@@ -115,6 +130,15 @@ fn blocks_ui(ui: &mut Ui, words: &Formatted, blocks: &[Block], named: &[Range<us
             Kind::Code => {
                 let all = Rect::from_x_y_ranges(rect.x_range(), place.y_range()).expand2(Vec2::new(0.0, CODE_MARGIN));
                 ui.painter().rect_filled(all, 4.0, code);
+            }
+            Kind::Announcement => {
+                let mut band = Rect::from_x_y_ranges(rect.x_range(), place.y_range()).expand2(Vec2::new(0.0, BANNER_MARGIN));
+                band.min.y -= word_height;
+                ui.painter().rect_filled(band, 4.0, banner);
+                let bar = band.with_max_x(band.left() + 4.0);
+                ui.painter().rect_filled(bar, 2.0, visuals.selection.stroke.color);
+                let says = words.text[block.mark.clone()].trim_end_matches([':', ' ']);
+                ui.painter().text(place.left_top(), Align2::LEFT_BOTTOM, says, word_font.clone(), visuals.text_color());
             }
             Kind::Item(_) => {
                 let mark = words.text[block.mark.clone()].trim_end();
@@ -125,6 +149,10 @@ fn blocks_ui(ui: &mut Ui, words: &Formatted, blocks: &[Block], named: &[Range<us
         // Selecting text needs a place of its own for each piece.
         let sense = if ui.input(|input| input.has_touch_screen()) { Sense::CLICK } else { Sense::CLICK | Sense::DRAG };
         let piece = ui.interact(place, response.id.with(("block", block.range.start)), sense);
+        if matches!(block.kind, Kind::Title | Kind::Announcement) {
+            // A screen reader goes from heading to heading.
+            piece.widget_info(|| WidgetInfo::labeled(Role::Heading, ui.is_enabled(), &words.text[block.mark.start..block.range.end]));
+        }
         did = galley_ui(ui, words, &block.range, galley, at, &piece, response.has_focus()).or(did);
     }
     (response, did)
@@ -148,6 +176,12 @@ fn galley_ui(ui: &Ui, words: &Formatted, range: &Range<usize>, galley: &Arc<Gall
 fn code_color(ui: &Ui, fill: Color32) -> Color32 {
     let visuals = ui.visuals();
     [visuals.extreme_bg_color, visuals.faint_bg_color].into_iter().find(|color| *color != fill).unwrap_or(fill)
+}
+
+/// What is behind the headline of an announcement in a message filled with `fill`.
+fn banner_color(ui: &Ui, fill: Color32) -> Color32 {
+    let accent = ui.visuals().selection.bg_fill;
+    if accent == fill { code_color(ui, fill) } else { accent }
 }
 
 /// One link: a control over each line it is on, of which the first is the one the keyboard and a screen reader meet.
@@ -194,11 +228,13 @@ fn places(galley: &Galley, at: Pos2, text: &str, range: &Range<usize>) -> Vec<Re
     places
 }
 
-/// The bytes `range` of the words in their formats. Colours come from the theme; one that could not be read on `fill`
+/// The words of `block` in their formats. Colours come from the theme; one that could not be read on `fill`
 /// gives way to the text's own, and a link is underlined in any case.
-fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], range: &Range<usize>, fill: Color32) -> LayoutJob {
-    let visuals = ui.visuals();
-    let plain = TextFormat::simple(TextStyle::Body.resolve(ui.style()), visuals.text_color());
+fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], block: &Block, fill: Color32) -> LayoutJob {
+    let (visuals, range) = (ui.visuals(), &block.range);
+    let title = matches!(block.kind, Kind::Title | Kind::Announcement);
+    let style = if title { TextStyle::Heading } else { TextStyle::Body };
+    let plain = TextFormat::simple(style.resolve(ui.style()), visuals.text_color());
     let readable = |color: Color32, on: Color32| if contrast_ratio(solid(color), solid(on)) >= READABLE { color } else { plain.color };
     let code = code_color(ui, fill);
     let ranges = words.formats.iter().map(|(range, _)| range).chain(words.links.iter().map(|link| &link.range)).chain(named);
@@ -206,13 +242,15 @@ fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], range: &Range<usize>,
     cuts.extend([range.start, range.end]);
     cuts.sort_unstable();
     cuts.dedup();
+    // The device's emoji font has rows of its own height.
+    let row = ui.fonts_mut(|fonts| fonts.row_height(&plain.font_id));
     let mut job = LayoutJob::default();
     for cut in cuts.windows(2) {
         let &[start, end] = cut else { continue };
         let format = words.formats.iter().find(|(range, _)| range.contains(&start)).map(|(_, format)| *format).unwrap_or_default();
         let mut drawn = plain.clone();
         let mut behind = fill;
-        if format.bold {
+        if format.bold || title {
             drawn.coords = VariationCoords::new([(b"wght", BOLD)]);
         }
         drawn.italics = format.italic;
@@ -232,7 +270,14 @@ fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], range: &Range<usize>,
         if format.struck {
             drawn.strikethrough = Stroke::new(1.0, drawn.color);
         }
-        job.append(&words.text[start..end], 0.0, drawn);
+        for (is_emoji, part) in emoji::runs(&words.text[start..end]) {
+            let mut drawn = drawn.clone();
+            if is_emoji {
+                drawn.font_id.family = emoji::family();
+                drawn.line_height = Some(row);
+            }
+            job.append(part, 0.0, drawn);
+        }
     }
     job
 }

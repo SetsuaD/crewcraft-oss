@@ -10,30 +10,35 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crewcraft_media::streams::Streams;
 use crewcraft_media::{config, intake, serve};
 use crewcraft_media_server::control::{ControlListener, tls_config};
 
 fn start(path: &Path) -> io::Result<()> {
     let config = config::load(path)?;
-    let (socket, server) = serve::bind(&config)?;
+    let (socket, mut server) = serve::bind(&config)?;
+    let streams = Streams::bind(&config.settings, &mut server)?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::Release)).map_err(|error| io::Error::other(error.to_string()))?;
     println!("crewcraft-media-server: {} listening on {} (ICE candidate {})", config.settings.server_name, socket.local_addr()?, server.address());
+    if let (Some(streams), Some(address)) = (&streams, server.stream_address()) {
+        println!("crewcraft-media-server: also TCP on {} (ICE candidate {address})", streams.local_addr()?);
+    }
     match &config.settings.control {
         Some(control) => {
             let dir = path.parent().unwrap_or(Path::new("."));
             let (handle, mut requests) = intake::channel();
             let listener = ControlListener::start(control.listen, tls_config(dir, control)?, handle, stop.clone())?;
             println!("crewcraft-media-server: control connection on {} (mutual TLS)", listener.local_addr());
-            let served = serve::run(&socket, server, &mut requests, &stop);
+            let served = serve::run_with(&socket, streams, server, &mut requests, &stop);
             stop.store(true, Ordering::Release);
             listener.join();
             served?;
         }
         None => {
             println!("crewcraft-media-server: no [control] set; nobody can be dropped by the chat server");
-            serve::run(&socket, server, &mut intake::NoIntake, &stop)?;
+            serve::run_with(&socket, streams, server, &mut intake::NoIntake, &stop)?;
         }
     }
     println!("crewcraft-media-server: stopped");

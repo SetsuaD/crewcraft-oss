@@ -107,7 +107,8 @@ impl FileStore {
     }
 
     fn finish_partial(&self, partial: &Path, size: u64, sha256: &[u8; 32]) -> Result<(), FinishError> {
-        let mut file = File::open(partial)?;
+        // Windows syncs only a file that was opened for writing.
+        let mut file = OpenOptions::new().read(true).write(true).open(partial)?;
         let written = file.metadata()?.len();
         if written != size {
             return Err(FinishError::WrongSize { declared: size, written });
@@ -124,7 +125,7 @@ impl FileStore {
         if hasher.finalize().as_slice() != sha256 {
             return Err(FinishError::WrongHash);
         }
-        File::open(partial)?.sync_all()?;
+        file.sync_all()?;
         let target = self.content_path(sha256);
         if target.exists() {
             return Ok(());

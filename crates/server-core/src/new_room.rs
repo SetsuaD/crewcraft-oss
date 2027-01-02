@@ -16,6 +16,7 @@ use crate::op::Op;
 use crate::room::Role;
 use crate::room_name::{self, NameError};
 use crate::server::{Server, ServerError};
+use crate::service;
 
 /// The most group rooms one person makes in a day. Nobody is asked before they are put in a room, so this bounds how
 /// far one account can fill the others' room lists.
@@ -29,6 +30,10 @@ pub trait People {
     fn includes(&self, email: &str) -> bool;
     /// Those whose address contains `query`, ignoring case, in order: at most `MAX_PEOPLE`, without `asking`.
     fn find(&self, query: &str, asking: &str) -> FoundPeople;
+    /// All of them, in order.
+    fn everyone(&self) -> Vec<&str> {
+        Vec::new()
+    }
     /// Whether the person with exactly this address was named and has no account yet (task T497). Nobody can make them the
     /// owner of a room.
     fn is_expected(&self, _email: &str) -> bool {
@@ -38,11 +43,28 @@ pub trait People {
     fn expected(&self) -> Vec<&str> {
         Vec::new()
     }
+    /// Whether this is the address of a service people may write to directly (task T552). It is not one of the people:
+    /// nobody can put it in a room, though a search finds it.
+    fn takes_messages(&self, _address: &str) -> bool {
+        false
+    }
+    /// Whether this is the address of a service that may read rooms it is not in (task T554).
+    fn service_looks(&self, _address: &str) -> bool {
+        false
+    }
+    /// Whether any service may, which people are told (task T554).
+    fn any_service_looks(&self) -> bool {
+        false
+    }
     /// Whether the person with exactly this address is a moderator of the server (task T486).
     fn moderates(&self, _email: &str) -> bool {
         false
     }
-    /// Whether anybody is.
+    /// Whether the person with exactly this address is an administrator of the server (task T572).
+    fn administers(&self, _email: &str) -> bool {
+        false
+    }
+    /// Whether anybody is a moderator.
     fn anyone_moderates(&self) -> bool {
         false
     }
@@ -75,17 +97,25 @@ impl<L: AppendLog> People for Accounts<'_, L> {
 
     fn find(&self, query: &str, asking: &str) -> FoundPeople {
         let query = query.trim().to_lowercase();
-        let everyone: BTreeSet<&str> = self.store.emails().chain(self.store.expected()).collect();
-        let mut matching = everyone.into_iter().filter(|email| *email != asking && email.contains(&query) && self.includes(email));
+        let services: Vec<String> = self.store.services().into_iter().map(|(name, _)| service::address(&name)).collect();
+        let everyone = self.store.emails().chain(self.store.expected()).chain(services.iter().map(String::as_str));
+        let everyone: BTreeSet<&str> = everyone.collect();
+        let is_one = |address: &str| self.includes(address) || self.takes_messages(address);
+        let mut matching = everyone.into_iter().filter(|email| *email != asking && email.contains(&query) && is_one(email));
         let mut people: Vec<String> = matching.by_ref().take(MAX_PEOPLE).map(str::to_owned).collect();
         let more = matching.next().is_some();
         // Someone's whole address finds them, however many longer ones contain it. Not among the first, it comes after
         // them, so the order holds.
-        if more && query != asking && self.includes(&query) && !people.contains(&query) {
+        if more && query != asking && is_one(&query) && !people.contains(&query) {
             people.pop();
             people.push(query);
         }
         FoundPeople { people, more }
+    }
+
+    fn everyone(&self) -> Vec<&str> {
+        let everyone: BTreeSet<&str> = self.store.emails().chain(self.store.expected()).filter(|email| self.includes(email)).collect();
+        everyone.into_iter().collect()
     }
 
     fn is_expected(&self, email: &str) -> bool {
@@ -96,8 +126,24 @@ impl<L: AppendLog> People for Accounts<'_, L> {
         self.store.expected().collect()
     }
 
+    fn takes_messages(&self, address: &str) -> bool {
+        self.store.takes_messages(address)
+    }
+
+    fn service_looks(&self, address: &str) -> bool {
+        self.store.service_looks(address)
+    }
+
+    fn any_service_looks(&self) -> bool {
+        self.store.any_service_looks()
+    }
+
     fn moderates(&self, email: &str) -> bool {
         self.store.moderates(email, self.authorizer)
+    }
+
+    fn administers(&self, email: &str) -> bool {
+        self.store.administers(email, self.authorizer)
     }
 
     fn anyone_moderates(&self) -> bool {
@@ -143,6 +189,12 @@ pub(crate) fn count_in_last_day(made: &mut HashMap<String, Vec<u64>>, person: &s
     times.len()
 }
 
+/// `people` in order, each once and without `owner`; `NoSuchPerson` when one is not among `known`.
+pub(crate) fn others(owner: &str, people: &[String], known: &dyn People) -> Result<Vec<String>, NewRoomError> {
+    let people: BTreeSet<&String> = people.iter().filter(|person| *person != owner).collect();
+    if people.iter().all(|person| known.includes(person)) { Ok(people.into_iter().cloned().collect()) } else { Err(NewRoomError::NoSuchPerson) }
+}
+
 impl DurableServer {
     /// Make a group room named `name`, owned by `owner`, with `people` as members, and return its slug. Repeated people
     /// and `owner` count once. Checks, in order: the name, that everyone is one of `known`, and how many rooms `owner`
@@ -154,14 +206,10 @@ impl DurableServer {
             return Err(NewRoomError::BadName(NameError::ControlCharacter));
         }
         let name = room_name::validate(name).map_err(NewRoomError::BadName)?;
-        let people: BTreeSet<&String> = people.iter().filter(|person| *person != owner).collect();
-        if !people.iter().all(|person| known.includes(person)) {
-            return Err(NewRoomError::NoSuchPerson);
-        }
+        let people = others(owner, people, known)?;
         if count_in_last_day(&mut self.server.rooms_made, owner, now_ms) >= MAX_ROOMS_A_DAY {
             return Err(NewRoomError::TooMany);
         }
-        let people: Vec<String> = people.into_iter().cloned().collect();
         let room = apply(&mut self.server, owner, &name, &people, now_ms).map_err(|error| NewRoomError::Durable(DurableError::Server(error)))?;
         self.record(&Op::CreateGroup { owner: owner.to_owned(), name, people, now_ms }).map_err(NewRoomError::Durable)?;
         Ok(room)

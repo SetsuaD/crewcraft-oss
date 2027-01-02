@@ -1,0 +1,40 @@
+{
+  "id": "T370p-public-guest-listener",
+  "title": "Let guests in from the internet, and stay dark to everybody else",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-guest-web/examples/meet_lab/main.rs",
+    "apps/crewcraft-guest-web/src/page.rs",
+    "apps/crewcraft-guest-web/src/visit.rs",
+    "apps/crewcraft-server/src/guest_lab.rs",
+    "apps/crewcraft-server/src/guest_lab/http.rs",
+    "apps/crewcraft-server/src/guest_lab/page.rs",
+    "apps/crewcraft-server/src/guest_lab/public.rs",
+    "apps/crewcraft-server/src/health.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/listener.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/media_check.rs",
+    "apps/crewcraft-server/tests/t241_health.rs",
+    "crates/server-core/src/guest_gate.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/tls/src/places.rs",
+    "docs/MEETINGS.md",
+    "docs/SERVER.md",
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "tools/dark-probe.sh"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t370p_public_guest_listener.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t370p_public_guest_listener",
+  "depends_on": [
+    "T370g-guest-gate",
+    "T370l-guest-page"
+  ],
+  "spec": "Build the public guest listener of docs/plans/EXTERNAL-MEETINGS.md section 3.2 on the lab listener's code, turned on by `guests.toml`: every address begins with `/m/<gate>`; a request without the gate of a live link gets no byte; while no link is live a connection ends after its handshake; places are shared by address and never taken by whoever has shown no gate; the certificate is shown only to who names the host and is read again when its files change; `health` looks at it. `guest-gate.key` is made at the first start. tools/dark-probe.sh looks at an entrance from outside. Making links with a gate in the app is T370r.",
+  "status": "done",
+  "context": [
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "docs/MEETINGS.md",
+    "docs/SERVER.md"
+  ]
+}

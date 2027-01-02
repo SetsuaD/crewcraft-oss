@@ -322,7 +322,11 @@ fn an_imported_room_reaches_the_app_as_an_archive() {
         })
         .unwrap();
     assert_eq!(times.iter().map(|(_, ms)| *ms).collect::<Vec<_>>(), vec![SENT, SENT + 60_000]);
-    let updates = poll_until(&mut alice, "the messages", |update| cursor_of(std::slice::from_ref(update), "budget").is_some());
+    // The messages can come before the times, in the updates already taken.
+    let mut updates = updates;
+    if cursor_of(&updates, "budget").is_none() {
+        updates.extend(poll_until(&mut alice, "the messages", |update| cursor_of(std::slice::from_ref(update), "budget").is_some()));
+    }
     assert!(cursor_of(&updates, "the plan").is_some());
 
     // The archive takes no messages.

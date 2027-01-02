@@ -55,6 +55,6 @@ impl<L: AppendLog + Send + 'static> Admission for DurableAdmission<L> {
             return false;
         }
         let now = (self.clock)();
-        self.store.lock().is_ok_and(|store| store.is_invite_pending(public_key, now))
+        self.store.lock().is_ok_and(|store| store.bootstrap_key_live(public_key, now))
     }
 }

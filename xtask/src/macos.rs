@@ -50,7 +50,7 @@ pub fn bundle_version(version: &Version) -> String {
 }
 
 /// Why the app asks for the microphone, on a Mac and on an iPhone.
-pub const MICROPHONE_USAGE: &str = "CrewCraft sends your voice to the others in a call you are in.";
+pub const MICROPHONE_USAGE: &str = "CrewCraft sends your voice to the others in a call you are in, and records the voice messages you make.";
 
 /// Why the app asks for the camera.
 pub const CAMERA_USAGE: &str = "CrewCraft shows your camera to the others in a call when you turn it on.";
