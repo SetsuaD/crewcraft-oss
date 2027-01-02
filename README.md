@@ -21,9 +21,10 @@
 </p>
 
 > [!NOTE]
-> **Early development, before the first beta.** You can run a server and chat from the desktop app today (see
-> [What works today](#what-works-today)), but there are no published installers yet, calls have no video, and
-> things change between commits. The plan is in [ROADMAP.md](ROADMAP.md), and
+> **Early development: this is a beta.** Installers for the desktop app and the server are under
+> [Releases](https://github.com/SetsuaD/crewcraft-oss/releases), and [What works today](#what-works-today) says what
+> they do. They are not code-signed yet, so Windows and macOS warn before the first start. Things change between
+> versions: make a backup of your server before you update it. The plan is in [ROADMAP.md](ROADMAP.md), and
 > [CONTRIBUTING.md](CONTRIBUTING.md) says how to pick up a task.
 
 <p align="center">
@@ -282,8 +283,8 @@ under `tasks/`.
 
 **Phones:** Android and iOS builds open the app with a phone layout. They are early and not yet in any store.
 
-Installers come with the first public beta (version `2026.12.N`, due 2026-12-31; see ROADMAP.md). Until then, build
-from source.
+**Installers** for Windows, macOS and Linux are under [Releases](https://github.com/SetsuaD/crewcraft-oss/releases), with
+`SHA256SUMS.txt` to check a download against. To build from source instead:
 
 ## Quick start
 
